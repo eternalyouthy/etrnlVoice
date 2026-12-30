@@ -306,6 +306,16 @@ impl Stage<'_> {
         }
     }
 
+    /// Bar in the colours of the main line. A louder one is brighter and glows.
+    fn lit_bar(&mut self, u: f32, height: f32, width: f32, level: f32, alpha: f32) {
+        let lit = (level * 1.6).min(1.0);
+        if lit > 0.05 {
+            self.bar(u, height + 5.0, width + 5.0, self.ink(u, (BLUE, MID)), 0.26 * lit * alpha);
+        }
+        let rgb = mix(self.ink(u, BODY), self.ink(u, FRONT), lit);
+        self.bar(u, height, width, rgb, (0.75 + 0.25 * lit) * alpha);
+    }
+
     /// Upright bar with round ends around the middle line.
     fn bar(&mut self, u: f32, height: f32, width: f32, rgb: [u8; 3], alpha: f32) {
         let half = ((height - width) * 0.5).max(0.01) * self.scale;
@@ -333,6 +343,10 @@ pub(crate) fn draw_voice(stage: &mut Stage, style: OverlayStyle, motion: &VoiceM
     }
 }
 
+/// The main line of the overlay, halo first: colours, alphas over dark and over light, width.
+const MAIN_LINE: [(Pair, (f32, f32), f32); 3] =
+    [((BLUE, MID), (0.24, 0.10), 8.0), (BODY, (0.32, 0.16), 4.2), (FRONT, (1.0, 1.0), 2.6)];
+
 /// Three strings moving as one ribbon.
 fn draw_wave(stage: &mut Stage, motion: &VoiceMotion) {
     const STEPS: usize = 96;
@@ -353,14 +367,9 @@ fn draw_wave(stage: &mut Stage, motion: &VoiceMotion) {
         let paint = stage.line_paint(pair, alphas);
         stage.fill(pb.finish(), &paint);
     }
-    // Back to front. The front string sits on a soft halo.
-    for (k, pair, alphas, width) in [
-        (2, BACK, (1.0, 1.0), 1.8),
-        (1, BODY, (1.0, 1.0), 1.8),
-        (0, (BLUE, MID), (0.24, 0.10), 8.0),
-        (0, BODY, (0.32, 0.16), 4.2),
-        (0, FRONT, (1.0, 1.0), 2.6),
-    ] {
+    // Back to front.
+    let behind = [(2, (BACK, (1.0, 1.0), 1.8)), (1, (BODY, (1.0, 1.0), 1.8))];
+    for (k, (pair, alphas, width)) in behind.into_iter().chain(MAIN_LINE.map(|layer| (0, layer))) {
         let mut pb = PathBuilder::new();
         trace(&mut pb, points[k].iter().copied());
         let paint = stage.line_paint(pair, alphas);
@@ -370,7 +379,7 @@ fn draw_wave(stage: &mut Stage, motion: &VoiceMotion) {
 
 /// Bars that appear on the right and travel left; each keeps the loudness it was born with.
 fn draw_tape(stage: &mut Stage, motion: &VoiceMotion) {
-    const PITCH: f32 = 5.0;
+    const PITCH: f32 = 6.0;
     const PERIOD: f32 = 0.06;
     let since_last = motion.clock % PERIOD;
     for i in 0.. {
@@ -382,16 +391,14 @@ fn draw_tape(stage: &mut Stage, motion: &VoiceMotion) {
         let u = 1.0 - from_right / FIELD_W;
         let level = motion.history.at(age);
         let grown = 1.0 - (1.0 - (age / 0.16).min(1.0)).powi(3);
-        let fresh = (1.0 - age / 1.6).max(0.0);
-        let rgb = mix(stage.ink(u, BODY), stage.ink(u, FRONT), fresh);
-        let alpha = (u * FIELD_W / 70.0).min(1.0) * (0.45 + 0.55 * (level * 2.0).min(1.0));
-        stage.bar(u, 2.5 + 32.0 * level * grown, 2.5, rgb, alpha * grown);
+        let shown = smooth(u / 0.16) * grown;
+        stage.lit_bar(u, 3.0 + 34.0 * level * grown, 3.0, level, shown);
     }
 }
 
-/// The same history as one solid mirrored shape.
+/// The same history as one mirrored body: sheer at the edges, dense inside, with a bright outline.
 fn draw_silhouette(stage: &mut Stage, motion: &VoiceMotion) {
-    const SPEED: f32 = 95.0;
+    const SPEED: f32 = 150.0;
     const STEPS: usize = 161;
     let edge: Vec<(f32, f32)> = (0..=STEPS)
         .map(|i| {
@@ -399,88 +406,106 @@ fn draw_silhouette(stage: &mut Stage, motion: &VoiceMotion) {
             let from_right = (1.0 - u) * FIELD_W;
             let level = motion.history.soft_at(from_right / SPEED);
             let tip = (from_right / 22.0).min(1.0).sqrt();
-            (stage.x(u), (0.9 + 17.0 * level * tip) * stage.scale)
+            (stage.x(u), 19.0 * level * tip * stage.scale)
         })
         .collect();
     let cy = stage.cy;
-    let mut pb = PathBuilder::new();
-    trace(&mut pb, edge.iter().map(|&(x, h)| (x, cy - h)));
-    trace(&mut pb, edge.iter().rev().map(|&(x, h)| (x, cy + h)));
-    pb.close();
-    let paint = stage.paint(0.0, 1.0, |u, _| {
-        let (back, body, front) = (stage.ink(u, BACK), stage.ink(u, BODY), stage.ink(u, FRONT));
-        let rgb = if u < 0.7 {
-            mix(back, body, smooth((u - 0.2) / 0.5))
-        } else {
-            mix(body, front, (u - 0.7) / 0.3)
-        };
-        (rgb, smooth(u / 0.22) * (0.85 + 0.15 * u))
-    });
-    stage.fill(pb.finish(), &paint);
+    for (share, pair, alphas) in [(1.0, BACK, (0.50, 0.36)), (0.62, BODY, (0.55, 0.45)), (0.28, FRONT, (0.75, 0.75))] {
+        let mut pb = PathBuilder::new();
+        trace(&mut pb, edge.iter().map(|&(x, h)| (x, cy - h * share)));
+        trace(&mut pb, edge.iter().rev().map(|&(x, h)| (x, cy + h * share)));
+        pb.close();
+        let paint = stage.line_paint(pair, alphas);
+        stage.fill(pb.finish(), &paint);
+    }
+    // In silence both outlines meet in the main line.
+    for (pair, alphas, width) in MAIN_LINE {
+        for side in [-1.0, 1.0] {
+            let mut pb = PathBuilder::new();
+            trace(&mut pb, edge.iter().map(|&(x, h)| (x, cy + side * h)));
+            let paint = stage.line_paint(pair, alphas);
+            stage.stroke(pb.finish(), &paint, width * 0.8);
+        }
+    }
 }
 
-/// Bars that stand still while loudness runs through them from the middle outwards.
+/// Bars that stand still while the voice runs through them from right to left.
 fn draw_bars(stage: &mut Stage, motion: &VoiceMotion) {
-    const PITCH: f32 = 7.0;
-    const SIDE: i32 = (FIELD_W * 0.5 / PITCH) as i32;
-    for i in -SIDE..=SIDE {
-        let d = i.abs() as f32 / SIDE as f32;
-        let level = motion.history.soft_at(d * 0.75) * (1.0 - 0.55 * d * d);
-        let lit = (level * 1.5).min(1.0);
-        let u = 0.5 + i as f32 * PITCH / FIELD_W;
-        let rgb = mix(stage.ink(u, BODY), stage.ink(u, FRONT), lit * (1.0 - d));
-        stage.bar(u, 3.0 + 32.0 * level, 3.0, rgb, (0.4 + 0.6 * lit) * (1.0 - 0.6 * d * d));
+    const PITCH: f32 = 8.0;
+    const COUNT: i32 = (FIELD_W / PITCH) as i32;
+    for i in 0..=COUNT {
+        let u = (i as f32 + 0.5) / (COUNT + 1) as f32;
+        let level = motion.history.soft_at(VoiceMotion::RUN * (1.0 - u)) * smooth(u / 0.3);
+        let shown = smooth(u / 0.16) * smooth((1.0 - u) / 0.06);
+        stage.lit_bar(u, 4.0 + 34.0 * level, 4.0, level, shown);
     }
 }
 
-/// A single line of light, as wide as the voice is loud.
+/// A light on the main line, as wide and thick as the voice is loud.
 fn draw_beam(stage: &mut Stage, motion: &VoiceMotion) {
-    let level = motion.swell;
-    let width = 26.0 + 410.0 * (level * 1.25).min(1.0);
-    let half_u = width * 0.5 / FIELD_W;
-    let half = width * 0.5 * stage.scale;
-    let core = 2.5 + 2.5 * level;
-    // A close halo, then the light itself.
-    for (alpha, thick) in [(0.16, core + 9.0), (0.26, core + 4.0), (1.0, core)] {
-        let paint = stage.paint(0.5 - half_u, 0.5 + half_u, |u, t| {
-            let inner = 1.0 - (t - 0.5).abs() * 2.0;
-            let rgb = mix(stage.ink(u, BODY), stage.ink(u, FRONT), smooth(inner * 1.2));
-            (rgb, smooth(inner * 2.2) * alpha)
-        });
+    draw_main_line(stage);
+    let length = (60.0 + 420.0 * (motion.swell * 1.25).min(1.0)).min(FIELD_W);
+    // Width follows whole words, thickness every syllable.
+    draw_swell(stage, (FIELD_W - length) * 0.5, length, (0.25 + 1.6 * motion.quick).min(1.7));
+}
+
+/// The main line at rest.
+fn draw_main_line(stage: &mut Stage) {
+    for (pair, alphas, width) in MAIN_LINE {
         let mut pb = PathBuilder::new();
-        pb.move_to(stage.cx - half, stage.cy);
-        pb.line_to(stage.cx + half, stage.cy);
-        stage.stroke(pb.finish(), &paint, thick);
+        pb.move_to(stage.x(0.0), stage.cy);
+        pb.line_to(stage.x(1.0), stage.cy);
+        let paint = stage.line_paint(pair, alphas);
+        stage.stroke(pb.finish(), &paint, width);
     }
 }
 
-/// A ripple gliding right to left once per cycle, the way the voice went, whatever the style.
-pub(crate) fn draw_processing(stage: &mut Stage, progress: f32) {
-    const STEPS: usize = 96;
-    /// Half the length of the ripple, as a share of the field.
-    const SPREAD: f32 = 0.17;
-    const HEIGHT: f32 = 10.0;
-    let middle = 1.0 + SPREAD - (1.0 + 2.0 * SPREAD) * progress;
-    let near = |u: f32| smooth(1.0 - (u - middle).abs() / SPREAD);
-    let line = |stage: &Stage| {
-        let mut pb = PathBuilder::new();
-        trace(&mut pb, (0..=STEPS).map(|i| {
-            let u = i as f32 / STEPS as f32;
-            let y = HEIGHT * near(u) * (TAU * (u - middle) / (SPREAD * 0.75)).cos();
-            (stage.x(u), stage.cy + y * stage.scale)
-        }));
-        pb.finish()
-    };
-    let rest = stage.line_paint(BODY, (0.55, 0.55));
-    stage.stroke(line(stage), &rest, 2.0);
-    // The ripple itself is lit, on a soft halo.
-    for (pair, alpha, width) in [((BLUE, MID), 0.30, 9.0), (BODY, 0.45, 5.0), (FRONT, 1.0, 3.0)] {
-        let paint = stage.paint(0.0, 1.0, |u, _| {
-            let ends = smooth(u.min(1.0 - u) / 0.06);
-            (stage.ink(u, pair), alpha * near(u) * ends)
-        });
-        stage.stroke(line(stage), &paint, width);
+/// A soft swelling of the main line, `start` and `length` in px along the field. It is full in the
+/// middle and melts away inside its own length: it thins out and fades at once.
+fn draw_swell(stage: &mut Stage, start: f32, length: f32, thickness: f32) {
+    const STEPS: usize = 40;
+    let (from, to) = (start.max(0.0) / FIELD_W, (start + length).min(FIELD_W) / FIELD_W);
+    if to <= from + 0.002 {
+        return;
     }
+    let melt = |u: f32| {
+        let along = (u * FIELD_W - start) / length;
+        smooth(along.min(1.0 - along) / 0.5)
+    };
+    // Many sheer layers instead of a few make the glow a blur without visible steps.
+    for (pair, alpha, half) in [
+        (BACK, 0.16, 11.0),
+        (BACK, 0.20, 9.4),
+        (BACK, 0.28, 7.9),
+        (BODY, 0.40, 6.5),
+        (BODY, 0.60, 5.2),
+        (FRONT, 1.0, 3.9),
+    ] {
+        let edge: Vec<(f32, f32)> = (0..=STEPS)
+            .map(|i| {
+                let u = from + (to - from) * i as f32 / STEPS as f32;
+                (stage.x(u), half * thickness * melt(u).sqrt() * stage.scale)
+            })
+            .collect();
+        let cy = stage.cy;
+        let mut pb = PathBuilder::new();
+        trace(&mut pb, edge.iter().map(|&(x, h)| (x, cy - h)));
+        trace(&mut pb, edge.iter().rev().map(|&(x, h)| (x, cy + h)));
+        pb.close();
+        let paint = stage.paint(from, to, |u, _| {
+            let ends = smooth(u.min(1.0 - u) / 0.1);
+            (stage.ink(u, pair), alpha * melt(u) * ends)
+        });
+        stage.fill(pb.finish(), &paint);
+    }
+}
+
+/// The main line with a swell gliding right to left once per cycle, the way the voice went. Same
+/// colours and strength as the voice, so one turns into the other without going pale.
+pub(crate) fn draw_processing(stage: &mut Stage, progress: f32) {
+    const LENGTH: f32 = 150.0;
+    draw_main_line(stage);
+    draw_swell(stage, FIELD_W - (FIELD_W + LENGTH) * progress, LENGTH, 1.0);
 }
 
 #[cfg(test)]
