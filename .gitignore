@@ -1,0 +1,41 @@
+# Environment files (never commit local config)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Models & downloaded binaries
+models/
+bin/
+*.gguf
+*.tzf
+*.tzf.gz
+*.onnx
+*.onnx.gz
+*.bin.gz
+*.exe
+*.dll
+
+# Rust / Tauri / Node build artifacts
+target/
+src-tauri/target/
+node_modules/
+dist/
+build/
+
+# Logs, audio tests, temporary files
+*.log
+*.wav
+*.mp3
+*.tmp
+tmp/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Local planning notes
+*_PLAN.md
