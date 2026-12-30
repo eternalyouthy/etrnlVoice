@@ -591,7 +591,8 @@ body {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 
-#seg-accent button {
+#seg-accent button,
+#seg-style button {
   padding: 0 8px;
 }
 

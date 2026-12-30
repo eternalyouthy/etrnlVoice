@@ -1,6 +1,7 @@
 pub mod asr;
 pub mod audio;
 pub mod autostart;
+mod backdrop;
 pub mod cleanup;
 pub mod config;
 pub mod english_terms;
@@ -10,6 +11,7 @@ pub mod overlay;
 pub mod single_instance;
 pub mod state;
 pub mod supervisor;
+mod visual;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -128,6 +130,7 @@ impl EtrnlEngine {
             settings.overlay_position,
         )?);
         overlay.set_accent(Accent::from(&settings));
+        overlay.set_style(settings.overlay_style);
 
         let snapshot_cb: Arc<Mutex<Option<SnapshotListener>>> = Arc::new(Mutex::new(None));
         let levels_cb: Arc<Mutex<Option<LevelsListener>>> = Arc::new(Mutex::new(None));
@@ -419,6 +422,7 @@ impl EtrnlEngine {
         next.accent_hue %= 360;
         next.accent_hue2 %= 360;
         self.overlay.set_accent(Accent::from(&next));
+        self.overlay.set_style(next.overlay_style);
 
         let restart_llama = next.cleanup_enabled != prev.cleanup_enabled
             || next.cleanup_compute != prev.cleanup_compute;

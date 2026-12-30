@@ -18,11 +18,11 @@ use tauri::{
 const TRAY_ID: &str = "main-tray";
 const WINDOW_LABEL: &str = "main";
 const DEFAULT_W: f64 = 780.0;
-const DEFAULT_H: f64 = 410.0;
+const DEFAULT_H: f64 = 450.0;
 const MIN_W: f64 = 700.0;
-const MIN_H: f64 = 370.0;
+const MIN_H: f64 = 420.0;
 const MAX_W: f64 = 1040.0;
-const MAX_H: f64 = 490.0;
+const MAX_H: f64 = 530.0;
 
 /// Language, tray menu id, tray menu label.
 const LANGUAGES: [(LanguageSetting, &str, &str); 7] = [

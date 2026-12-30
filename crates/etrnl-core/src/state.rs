@@ -135,6 +135,8 @@ pub struct UserSettings {
     pub accent_hue2: u16,
     #[serde(default)]
     pub accent_mode: AccentMode,
+    #[serde(default)]
+    pub overlay_style: OverlayStyle,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +148,18 @@ pub enum AccentMode {
     Gradient,
     /// The same gradient, travelling.
     Flow,
+}
+
+/// How the voice is drawn while dictating.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayStyle {
+    #[default]
+    Wave,
+    Tape,
+    Silhouette,
+    Bars,
+    Beam,
 }
 
 /// The brand blue.
@@ -215,7 +229,7 @@ mod tests {
             "hotkey_mode":"hold","overlay_position":"top","launch_on_startup":false}"#;
         let s: UserSettings = serde_json::from_str(old).unwrap();
         assert_eq!((s.accent_hue, s.accent_mode), (DEFAULT_ACCENT_HUE, AccentMode::Solid));
-        assert_eq!(s.overlay_position, OverlayPosition::Top);
+        assert_eq!((s.overlay_position, s.overlay_style), (OverlayPosition::Top, OverlayStyle::Wave));
     }
 
     #[test]

@@ -11,6 +11,7 @@ type CleanupCompute = "gpu" | "cpu";
 type LanguageSetting = "auto" | "ru" | "en" | "de" | "fr" | "es" | "pl";
 
 type AccentMode = "solid" | "gradient" | "flow";
+type OverlayStyle = "wave" | "tape" | "silhouette" | "bars" | "beam";
 
 interface Hotkey {
   mods: number;
@@ -31,6 +32,7 @@ interface UserSettings {
   accent_hue: number;
   accent_hue2: number;
   accent_mode: AccentMode;
+  overlay_style: OverlayStyle;
 }
 
 interface DictationRecord {
@@ -98,6 +100,7 @@ const settingsPanel = el<HTMLElement>("settings");
 const accentHue = el<HTMLInputElement>("accent-hue");
 const accentHue2 = el<HTMLInputElement>("accent-hue2");
 const segAccent = el<HTMLDivElement>("seg-accent");
+const segStyle = el<HTMLDivElement>("seg-style");
 const transcriptBody = el<HTMLDivElement>("transcript-body");
 const transcriptMeta = el<HTMLDivElement>("transcript-meta");
 const transcriptNote = el<HTMLDivElement>("transcript-note");
@@ -474,6 +477,7 @@ function render(snap: AppSnapshot) {
   setSegActive(segCompute, snap.settings.cleanup_compute);
   setSegActive(segHotkey, snap.settings.hotkey_mode);
   setSegActive(segPill, snap.settings.overlay_position);
+  setSegActive(segStyle, snap.settings.overlay_style);
 
   toggleCleanup.checked = snap.settings.cleanup_enabled;
   toggleStartup.checked = snap.settings.launch_on_startup;
@@ -610,6 +614,7 @@ async function init() {
     });
   }
   wireSeg<AccentMode>(segAccent, (val) => patchSettings({ accent_mode: val }));
+  wireSeg<OverlayStyle>(segStyle, (val) => patchSettings({ overlay_style: val }));
 
   el("btn-about").addEventListener("click", () => about.showModal());
   el("btn-about-close").addEventListener("click", () => about.close());

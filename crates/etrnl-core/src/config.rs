@@ -6,7 +6,7 @@ use crate::autostart;
 use crate::hotkey::Hotkey;
 use crate::state::{
     AccentMode, CleanupCompute, DEFAULT_ACCENT_HUE, DEFAULT_ACCENT_HUE2, HotkeyMode,
-    LanguageSetting, OverlayPosition, UserSettings,
+    LanguageSetting, OverlayPosition, OverlayStyle, UserSettings,
 };
 
 #[derive(Debug, Clone)]
@@ -154,6 +154,7 @@ impl RuntimeConfig {
             accent_hue: DEFAULT_ACCENT_HUE,
             accent_hue2: DEFAULT_ACCENT_HUE2,
             accent_mode: AccentMode::Solid,
+            overlay_style: OverlayStyle::default(),
         };
 
         Self {
