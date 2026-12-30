@@ -1,112 +1,87 @@
-/** Folds of light along the bottom of the window that rise with the voice. */
+/** A field of dots along the bottom of the window that swells with the voice, like a printed halftone. */
 
-interface Fold {
-  /** Height at full voice, as a share of the window. */
-  height: number;
-  /** Waves across the window, and how fast they travel left (radians per second). */
-  waves: number;
-  speed: number;
-  /** How far the cloth is twisted from its crest to its hem. */
-  twist: number;
-  /** Shift along the accent colors, so the folds differ. */
-  tint: number;
-  alpha: number;
-}
-
-// Back to front.
-const FOLDS: Fold[] = [
-  { height: 0.56, waves: 1.3, speed: 0.55, twist: 1.5, tint: 0.35, alpha: 0.5 },
-  { height: 0.46, waves: 2.0, speed: 0.85, twist: 2.3, tint: 0.12, alpha: 0.75 },
-  { height: 0.33, waves: 2.9, speed: 1.25, twist: 3.0, tint: -0.1, alpha: 1 },
-];
-const THREADS = 26;
-const STEPS = 72;
-/** The soft light under the threads is drawn this much smaller; scaling it up blurs it. */
-const BLUR = 24;
+/** Distance between dots; the first one sits half a step from the left and bottom edges. */
+const STEP = 13;
+/** Seconds for the field to appear or fade out. */
+const FADE = 0.3;
+/** `--glow-a` of the dark theme, where the dots have their full opacity. */
+const FULL_GLOW = 0.52;
 
 export class Aurora {
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly haze = document.createElement("canvas");
-  private readonly hazeCtx: CanvasRenderingContext2D;
   private time = 0;
-  private blank = true;
+  /** How far the field has appeared, 0-1. */
+  private presence = 0;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d")!;
-    this.hazeCtx = this.haze.getContext("2d")!;
   }
 
-  /** `bands` are voice levels 0-1 from low to high; `hueAt` gives the accent from left to right. */
-  draw(bands: Float32Array, dt: number, hueAt: (u: number, voice?: number) => number) {
-    const voice = bands.reduce((a, b) => a + b, 0) / bands.length;
-    if (voice < 0.001) {
-      if (!this.blank) this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-      this.blank = true;
-      return;
+  /**
+   * `bands` are voice levels 0-1 from low to high; `hueAt` gives the accent from left to right.
+   * The field shows while `active`, even in silence; `still` freezes it and skips the fade.
+   * Returns whether anything is left on the canvas.
+   */
+  draw(
+    bands: Float32Array,
+    dt: number,
+    hueAt: (u: number, voice?: number) => number,
+    active: boolean,
+    still = false,
+  ): boolean {
+    const { ctx, canvas } = this;
+    const wasVisible = this.presence > 0;
+    const change = still ? 1 : dt / FADE;
+    this.presence = clamp01(this.presence + (active ? change : -change));
+    if (this.presence === 0) {
+      if (wasVisible) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return false;
     }
-    this.blank = false;
-    this.time += dt * (0.7 + voice * 2.2);
 
-    const { ctx, canvas, haze, hazeCtx } = this;
+    const voice = bands.reduce((a, b) => a + b, 0) / bands.length;
+    if (!still) this.time += dt * (0.7 + voice * 2.2);
+    const { time } = this;
+
     const [w, h] = [canvas.clientWidth, canvas.clientHeight];
     const dpr = window.devicePixelRatio;
     fit(canvas, w * dpr, h * dpr);
-    fit(haze, w / BLUR, h / BLUR);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    hazeCtx.setTransform(1 / BLUR, 0, 0, 1 / BLUR, 0, 0);
-    hazeCtx.clearRect(0, 0, w, h);
 
     const style = getComputedStyle(canvas);
     const lightness = style.getPropertyValue("--glow-l").trim();
-    const strength = parseFloat(style.getPropertyValue("--glow-a")) * Math.min(1, voice * 2.4);
-    const paint = (alpha: number, tint: number) => {
-      const g = ctx.createLinearGradient(0, 0, w, 0);
-      for (let i = 0; i <= 6; i++) {
-        const u = i / 6;
-        const hue = hueAt(Math.max(0, Math.min(1, u + tint)), voice).toFixed(1);
-        g.addColorStop(u, `hsl(${hue} 100% ${lightness} / ${alpha.toFixed(3)})`);
+    const strength = (parseFloat(style.getPropertyValue("--glow-a")) / FULL_GLOW) * this.presence;
+    const swell = 4.6 * clamp01(0.12 + voice * 1.7);
+
+    for (let x = STEP / 2; x < w; x += STEP) {
+      const u = x / w;
+      const sway = 0.78 + 0.22 * Math.sin(u * 9 + time * 1.3) * Math.cos(u * 4 - time * 0.7);
+      const top = 26 + levelAt(bands, u) * h * 0.72 * sway;
+      const small = new Path2D();
+      const large = new Path2D();
+      for (let up = STEP / 2; up < top + 10; up += STEP) {
+        const k = clamp01(1 - up / top);
+        const radius = 0.7 + k ** 0.8 * swell;
+        const path = k > 0.45 ? large : small;
+        path.moveTo(x + radius, h - up);
+        path.arc(x, h - up, radius, 0, 2 * Math.PI);
       }
-      return g;
-    };
-
-    for (const fold of FOLDS) {
-      const thread = (t: number) => this.thread(fold, t, bands, w, h);
-      const body = thread(0);
-      body.lineTo(w, h);
-      body.lineTo(0, h);
-      hazeCtx.fillStyle = paint(strength * fold.alpha * 0.55, fold.tint);
-      hazeCtx.fill(body);
+      const color = `${hueAt(u, voice).toFixed(1)} 100% ${lightness}`;
+      ctx.fillStyle = `hsl(${color} / ${(0.75 * strength).toFixed(3)})`;
+      ctx.fill(small);
+      // Large dots are fainter, so the bottom does not compete with the buttons.
+      ctx.fillStyle = `hsl(${color} / ${(0.5 * strength).toFixed(3)})`;
+      ctx.fill(large);
     }
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(haze, 0, 0, w, h);
-
-    for (const fold of FOLDS) {
-      for (let i = THREADS; i >= 0; i--) {
-        const t = i / THREADS;
-        // The crest shines, the cloth below it fades towards the hem.
-        const alpha = i === 0 ? 1.5 : 0.62 * (1 - t) ** 1.3;
-        if (alpha < 0.01) continue;
-        ctx.strokeStyle = paint(Math.min(1, strength * fold.alpha * alpha), fold.tint + t * 0.2);
-        ctx.lineWidth = i === 0 ? 1.8 : 1;
-        ctx.stroke(this.thread(fold, t, bands, w, h));
-      }
-    }
+    return true;
   }
+}
 
-  /** One line of the cloth: `t` 0 is its crest, 1 its hem at the bottom edge. */
-  private thread(fold: Fold, t: number, bands: Float32Array, w: number, h: number): Path2D {
-    const path = new Path2D();
-    for (let i = 0; i <= STEPS; i++) {
-      const u = i / STEPS;
-      const phase = fold.waves * u * 2 * Math.PI + this.time * fold.speed + fold.twist * t;
-      const sway = 0.68 + 0.22 * Math.sin(phase) + 0.1 * Math.sin(phase * 1.7 + this.time * 0.4 + fold.waves);
-      const y = h - levelAt(bands, u) * h * fold.height * 1.25 * sway * (1 - t);
-      if (i === 0) path.moveTo(0, y);
-      else path.lineTo(u * w, y);
-    }
-    return path;
-  }
+function clamp01(x: number): number {
+  return Math.max(0, Math.min(1, x));
 }
 
 function fit(canvas: HTMLCanvasElement, w: number, h: number) {

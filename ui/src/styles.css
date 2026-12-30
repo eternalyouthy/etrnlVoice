@@ -156,10 +156,6 @@
 
   --glow-l: 60%;
   --glow-a: 0.52;
-
-  --wave-top-l: 78%;
-  --wave-bottom-l: 62%;
-  --wave-glow-a: 0.55;
 }
 
 @media (prefers-color-scheme: light) {
@@ -190,10 +186,6 @@
     --logo: hsl(var(--h-mid) 92% var(--ink-l));
 
     --glow-a: 0.34;
-
-    --wave-top-l: calc(var(--ink-l) + 8%);
-    --wave-bottom-l: var(--ink-l);
-    --wave-glow-a: 0;
   }
 }
 
@@ -247,7 +239,7 @@ body {
   z-index: 50;
 }
 
-/* Voice-reactive aurora, drawn in aurora.ts */
+/* Voice-reactive dot field, drawn in aurora.ts */
 .aurora {
   position: absolute;
   inset: 0;
@@ -770,7 +762,7 @@ body {
 }
 
 .bottom-left {
-  /* A long hotkey may cut the waveform short, never cover the buttons */
+  /* A long hotkey is cut short, never covers the buttons */
   overflow-x: clip;
   display: flex;
   align-items: center;
@@ -923,27 +915,6 @@ body {
 .hotkey-choice-hint {
   font-size: 13px;
   color: var(--text-muted);
-}
-
-/* 24-bar live waveform */
-.bottom-waveform {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 38px;
-  flex-shrink: 0;
-}
-
-.wave-bar {
-  width: 4px;
-  height: 4px;
-  border-radius: 2px;
-  background: linear-gradient(
-    180deg,
-    hsl(var(--h, 232) 100% var(--wave-top-l)),
-    hsl(var(--h, 232) 100% var(--wave-bottom-l))
-  );
-  box-shadow: 0 0 10px hsl(var(--h, 232) 100% 65% / var(--wave-glow-a));
 }
 
 .bottom-right {

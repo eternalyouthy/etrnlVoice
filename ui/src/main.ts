@@ -74,10 +74,6 @@ interface LevelsPayload {
 }
 
 const BAND_COUNT = 9;
-// Travel of each bar in px, edge to center; the design mirrors these 12 into 24 bars.
-const WAVE_TRAVEL = [10, 14, 18, 21, 24, 26, 29, 30, 32, 33, 34, 34];
-const WAVE_BAR_COUNT = WAVE_TRAVEL.length * 2;
-const WAVE_BAR_REST = 4;
 
 let currentSnapshot: AppSnapshot | null = null;
 let transcriptView: "cleaned" | "raw" = "cleaned";
@@ -121,45 +117,22 @@ const hotkeyChoice = el<HTMLDivElement>("hotkey-choice");
 const hotkeyChoiceKeys = el<HTMLDivElement>("hotkey-choice-keys");
 const hotkeyChoiceHint = el<HTMLSpanElement>("hotkey-choice-hint");
 const hotkeyHint = el<HTMLSpanElement>("hotkey-hint");
-const bottomWaveform = el<HTMLDivElement>("bottom-waveform");
 const btnMicTest = el<HTMLButtonElement>("btn-mic-test");
 const viewToggle = el<HTMLDivElement>("view-toggle");
 const btnCopy = el<HTMLButtonElement>("btn-copy");
 const about = el<HTMLDialogElement>("about");
-
-const waveBars: HTMLDivElement[] = [];
-for (let i = 0; i < WAVE_BAR_COUNT; i++) {
-  const bar = document.createElement("div");
-  bar.className = "wave-bar";
-  bottomWaveform.appendChild(bar);
-  waveBars.push(bar);
-}
 
 function isAudioActive(snap: AppSnapshot | null): boolean {
   if (!snap) return false;
   return snap.state === "recording" || snap.mic_test_active;
 }
 
-function sampleMirroredBand(d: number): number {
-  const pos = d * (BAND_COUNT - 1);
-  const lo = Math.floor(pos);
-  const hi = Math.min(BAND_COUNT - 1, lo + 1);
-  const frac = pos - lo;
-  return smoothedBands[lo] * (1 - frac) + smoothedBands[hi] * frac;
-}
-
-function renderWaveAndGlow(dt = 0) {
-  // Reduced motion: a steady glow while listening instead of a pulsing one.
-  const steady = reducedMotionQuery.matches ? (isAudioActive(currentSnapshot) ? 0.35 : 0) : null;
-  aurora.draw(steady === null ? smoothedBands : new Float32Array(BAND_COUNT).fill(steady), steady === null ? dt : 0, hueAt);
-
-  const half = (WAVE_BAR_COUNT - 1) / 2;
-  for (let i = 0; i < WAVE_BAR_COUNT; i++) {
-    const level = sampleMirroredBand(Math.abs(i - half) / half);
-    const travel = WAVE_TRAVEL[Math.min(i, WAVE_BAR_COUNT - 1 - i)];
-    waveBars[i].style.height = `${(WAVE_BAR_REST + level * travel).toFixed(1)}px`;
-    waveBars[i].style.setProperty("--h", hueAt(i / (WAVE_BAR_COUNT - 1), level).toFixed(1));
-  }
+/** Returns whether the dot field is still on screen. */
+function renderField(dt = 0): boolean {
+  // Reduced motion: a steady field while listening instead of a pulsing one.
+  const still = reducedMotionQuery.matches;
+  const bands = still ? new Float32Array(BAND_COUNT).fill(0.35) : smoothedBands;
+  return aurora.draw(bands, dt, hueAt, isAudioActive(currentSnapshot), still);
 }
 
 function tickAnimation(now: number) {
@@ -181,16 +154,16 @@ function tickAnimation(now: number) {
     if (smoothedBands[i] > maxVal) maxVal = smoothedBands[i];
   }
 
-  renderWaveAndGlow(dt);
+  const fieldVisible = renderField(dt);
 
-  if (active || maxVal > 0.002) {
+  if (active || fieldVisible || maxVal > 0.002) {
     rafId = window.requestAnimationFrame(tickAnimation);
   } else {
     rafId = null;
     lastFrameTs = 0;
     targetBands.fill(0);
     smoothedBands.fill(0);
-    renderWaveAndGlow();
+    renderField();
   }
 }
 
@@ -267,7 +240,7 @@ function paintAccent() {
   const brightest = () => Math.max(...hues.map((h) => luminance(h, 0.92, ink)));
   while (ink > 0.2 && 1.05 / (brightest() + 0.05) < 4) ink -= 0.02;
   style.setProperty("--ink-l", `${Math.round(ink * 100)}%`);
-  if (rafId === null) renderWaveAndGlow();
+  if (rafId === null) renderField();
 }
 
 // A timer with a few steps a second: a CSS animation would redraw the window at 60 fps all day.
@@ -463,13 +436,12 @@ function render(snap: AppSnapshot) {
       ? "Hold while speaking · Esc cancels"
       : "Press to start and stop · Esc cancels";
   hotkeyHint.classList.toggle("hidden", audioLive);
-  bottomWaveform.classList.toggle("hidden", !audioLive);
 
   btnMicTest.classList.toggle("is-active", snap.mic_test_active);
   btnMicTest.textContent = snap.mic_test_active ? "Stop test" : "Test mic";
   btnMicTest.setAttribute("aria-pressed", snap.mic_test_active ? "true" : "false");
 
-  // Once audio stops, a running loop lets the glow decay and then ends itself.
+  // Once audio stops, a running loop lets the dot field fade out and then ends itself.
   if (audioLive) ensureAnimationLoop();
   else targetBands.fill(0);
 
