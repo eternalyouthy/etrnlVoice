@@ -97,7 +97,7 @@ impl OverlayController {
         let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(), String>>(1);
 
         let handle = thread::Builder::new()
-            .name("etrnl-overlay".into())
+            .name("saytype-overlay".into())
             .spawn(move || unsafe {
                 tid_w.store(GetCurrentThreadId(), Ordering::Release);
                 run_overlay_thread(shared_w, ready_tx);
@@ -724,7 +724,7 @@ unsafe fn run_overlay_thread(
     shared: Arc<SharedOverlayState>,
     ready_tx: crossbeam_channel::Sender<Result<(), String>>,
 ) {
-    let class_name = wide_null("etrnlVoiceOverlayClass");
+    let class_name = wide_null("sayTypeOverlayClass");
     let hinst = match unsafe { GetModuleHandleW(None) } {
         Ok(h) => h,
         Err(e) => {
@@ -751,7 +751,7 @@ unsafe fn run_overlay_thread(
         CreateWindowExW(
             ex_style,
             PCWSTR(class_name.as_ptr()),
-            PCWSTR(wide_null("etrnlVoice Overlay").as_ptr()),
+            PCWSTR(wide_null("sayType Overlay").as_ptr()),
             WS_POPUP,
             0,
             0,

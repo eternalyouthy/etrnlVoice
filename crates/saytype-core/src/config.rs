@@ -115,11 +115,24 @@ fn loopback_or_default(host: &str) -> IpAddr {
     host.parse().ok().filter(IpAddr::is_loopback).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
 }
 
+/// The program was called etrnlVoice before 1.1.1; its settings are taken over once.
+fn adopt_old_settings(old: &Path, new: &Path) {
+    if new.exists() || !old.is_file() {
+        return;
+    }
+    if let Some(dir) = new.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::copy(old, new);
+}
+
 fn default_settings_path() -> PathBuf {
     let base = env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("etrnlVoice").join("settings.json")
+    let path = base.join("sayType").join("settings.json");
+    adopt_old_settings(&base.join("etrnlVoice").join("settings.json"), &path);
+    path
 }
 
 impl RuntimeConfig {
@@ -132,16 +145,16 @@ impl RuntimeConfig {
             let _ = dotenvy::dotenv();
         }
 
-        let models_dir = resolve_path(&root, &env_str("ETRNL_MODELS_DIR", "./models"));
-        let asr_model_path = models_dir.join(env_str("ETRNL_ASR_MODEL", "en-ru-uk.tzf"));
-        let vad_model_path = models_dir.join(env_str("ETRNL_VAD_MODEL", "silero_vad.onnx"));
-        let lid_model_path = models_dir.join(env_str("ETRNL_LID_MODEL", "tinylid.bin"));
+        let models_dir = resolve_path(&root, &env_str("SAYTYPE_MODELS_DIR", "./models"));
+        let asr_model_path = models_dir.join(env_str("SAYTYPE_ASR_MODEL", "en-ru-uk.tzf"));
+        let vad_model_path = models_dir.join(env_str("SAYTYPE_VAD_MODEL", "silero_vad.onnx"));
+        let lid_model_path = models_dir.join(env_str("SAYTYPE_LID_MODEL", "tinylid.bin"));
         let cleanup_model_path =
-            models_dir.join(env_str("ETRNL_CLEANUP_MODEL", "cleanup-1-q8_0.gguf"));
+            models_dir.join(env_str("SAYTYPE_CLEANUP_MODEL", "cleanup-1-q8_0.gguf"));
         let llama_bin_path =
-            resolve_path(&root, &env_str("ETRNL_LLAMA_BIN", "./bin/llama-server.exe"));
+            resolve_path(&root, &env_str("SAYTYPE_LLAMA_BIN", "./bin/llama-server.exe"));
 
-        let gpu_layers = env_u32("ETRNL_LLAMA_GPU_LAYERS", 99);
+        let gpu_layers = env_u32("SAYTYPE_LLAMA_GPU_LAYERS", 99);
         let cleanup_compute = if gpu_layers == 0 {
             CleanupCompute::Cpu
         } else {
@@ -150,12 +163,12 @@ impl RuntimeConfig {
 
         let default_settings = UserSettings {
             microphone: None,
-            language: LanguageSetting::from_env(&env_str("ETRNL_DEFAULT_LANG", "auto")),
-            cleanup_enabled: env_bool("ETRNL_CLEANUP_ENABLED", true),
+            language: LanguageSetting::from_env(&env_str("SAYTYPE_DEFAULT_LANG", "auto")),
+            cleanup_enabled: env_bool("SAYTYPE_CLEANUP_ENABLED", true),
             cleanup_compute,
             hotkey: Hotkey::default(),
-            hotkey_mode: HotkeyMode::from_env(&env_str("ETRNL_HOTKEY_MODE", "hold")),
-            overlay_position: OverlayPosition::from_env(&env_str("ETRNL_OVERLAY_POSITION", "bottom")),
+            hotkey_mode: HotkeyMode::from_env(&env_str("SAYTYPE_HOTKEY_MODE", "hold")),
+            overlay_position: OverlayPosition::from_env(&env_str("SAYTYPE_OVERLAY_POSITION", "bottom")),
             launch_on_startup: autostart::is_enabled(),
             accent_hue: DEFAULT_ACCENT_HUE,
             accent_hue2: DEFAULT_ACCENT_HUE2,
@@ -170,13 +183,13 @@ impl RuntimeConfig {
             lid_model_path,
             cleanup_model_path,
             llama_bin_path,
-            asr_threads: env_usize("ETRNL_ASR_THREADS", 8).clamp(1, 32),
+            asr_threads: env_usize("SAYTYPE_ASR_THREADS", 8).clamp(1, 32),
             gpu_layers,
-            llama_ctx: env_u32("ETRNL_LLAMA_CTX", 4096).clamp(512, 4096),
-            cleanup_timeout_ms: env_u64("ETRNL_CLEANUP_TIMEOUT_MS", 3000),
-            llama_host: loopback_or_default(&env_str("ETRNL_LLAMA_HOST", "127.0.0.1")),
-            llama_port: env_u16("ETRNL_LLAMA_PORT", 0),
-            custom_words: env::var("ETRNL_CUSTOM_WORDS")
+            llama_ctx: env_u32("SAYTYPE_LLAMA_CTX", 4096).clamp(512, 4096),
+            cleanup_timeout_ms: env_u64("SAYTYPE_CLEANUP_TIMEOUT_MS", 3000),
+            llama_host: loopback_or_default(&env_str("SAYTYPE_LLAMA_HOST", "127.0.0.1")),
+            llama_port: env_u16("SAYTYPE_LLAMA_PORT", 0),
+            custom_words: env::var("SAYTYPE_CUSTOM_WORDS")
                 .ok()
                 .map(|raw| {
                     raw.split(',')

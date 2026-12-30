@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>sayType</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="stylesheet" href="/src/setup.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="aurora" class="aurora" aria-hidden="true"></canvas>
+
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="setup-brand" data-tauri-drag-region>
+          <svg class="brand-mark" viewBox="0 0 100 100" aria-hidden="true">
+            <path
+              d="M14 12C22 12 26 15 26 22C26 15 30 12 38 12M26 22V78M14 88C22 88 26 85 26 78C26 85 30 88 38 88"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="11"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <g fill="currentColor">
+              <rect x="40.5" y="25" width="11" height="50" rx="5.5" />
+              <rect x="60.5" y="35" width="11" height="30" rx="5.5" />
+              <rect x="80.5" y="43" width="11" height="14" rx="5.5" />
+            </g>
+          </svg>
+          <span class="brand-name">sayType</span>
+        </div>
+        <button id="btn-close" class="win-btn win-btn-close" type="button">
+          <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </button>
+      </header>
+
+      <main class="setup-main" aria-live="polite">
+        <h1 id="title" class="setup-title"></h1>
+        <p id="sub" class="setup-sub"></p>
+      </main>
+
+      <footer class="setup-footer">
+        <label id="option" class="setup-option">
+          <span class="switch">
+            <input id="toggle" type="checkbox" checked />
+            <span class="switch-track"></span>
+          </span>
+          <span id="option-text"></span>
+        </label>
+        <button id="btn-go" class="setup-go" type="button"></button>
+      </footer>
+    </div>
+    <script type="module" src="/src/setup.ts"></script>
+  </body>
+</html>

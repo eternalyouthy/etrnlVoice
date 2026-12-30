@@ -30,7 +30,7 @@ pub fn take_over() -> Option<Instance> {
     let exe: PathBuf = std::env::current_exe().ok()?;
     let name = exe.file_name()?.to_os_string();
     let object = |kind: &str| -> Vec<u16> {
-        let mut s: Vec<u16> = format!("Local\\etrnlVoice-{kind}-").encode_utf16().collect();
+        let mut s: Vec<u16> = format!("Local\\sayType-{kind}-").encode_utf16().collect();
         s.extend(name.to_ascii_lowercase().encode_wide());
         s.push(0);
         s

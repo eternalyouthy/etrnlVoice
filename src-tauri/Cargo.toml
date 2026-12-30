@@ -1,16 +1,16 @@
 [package]
-name = "etrnl-voice"
-version = "1.0.0"
+name = "saytype"
+version = "1.1.1"
 edition = "2024"
 license = "MIT"
 description = "Minimalist offline voice dictation for Windows"
 
 [lib]
-name = "etrnl_voice_lib"
+name = "saytype_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "etrnl-voice"
+name = "saytype"
 path = "src/main.rs"
 
 [features]
@@ -21,7 +21,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-etrnl-core = { path = "../crates/etrnl-core" }
+saytype-core = { path = "../crates/saytype-core" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

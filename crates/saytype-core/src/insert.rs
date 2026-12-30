@@ -46,7 +46,7 @@ pub enum InsertOutcome {
     CopiedFocusChanged,
     CopiedAdminWindow,
     TypedUnicode,
-    /// Dictated into etrnlVoice's own window, which already shows the transcript.
+    /// Dictated into sayType's own window, which already shows the transcript.
     ShownInApp,
     Empty,
 }
@@ -220,7 +220,7 @@ fn registered_format(name: &str) -> u32 {
 
 /// Goes with a borrowed clipboard: once it is gone, someone has copied something else.
 fn borrowed_format() -> u32 {
-    registered_format("etrnlVoice Borrowed")
+    registered_format("sayType Borrowed")
 }
 
 unsafe fn read_format(format: u32) -> Option<Vec<u8>> {
@@ -530,7 +530,7 @@ mod tests {
             let mut dib = vec![0u8; 40 + 4];
             dib[..16].copy_from_slice(&[40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 32, 0]);
             dib[40..].copy_from_slice(&[1, 2, 3, 255]);
-            let own = registered_format("etrnlVoice Test");
+            let own = registered_format("sayType Test");
             {
                 let _clip = open();
                 unsafe {

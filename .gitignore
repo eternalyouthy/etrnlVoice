@@ -20,8 +20,10 @@ bin/
 target/
 src-tauri/target/
 src-tauri/gen/
+setup/gen/
 node_modules/
 dist/
+dist-setup/
 build/
 
 # Logs, audio tests, temporary files

@@ -1,4 +1,4 @@
-# etrnlVoice
+# sayType
 
 Minimalist, fully offline voice dictation for Windows. Hold `Ctrl + Space` (or your own hotkey), speak, release — clean text is pasted directly where your cursor is.
 
@@ -31,7 +31,7 @@ Files are placed in `models/` and `bin/` (both git-ignored) with SHA256 verifica
 Copy-Item .env.example .env
 ```
 
-All settings in `.env` have safe defaults (`ETRNL_DEFAULT_LANG=auto`, `ETRNL_ASR_THREADS=8`, `ETRNL_LLAMA_GPU_LAYERS=99`, `ETRNL_HOTKEY_MODE=hold`, `ETRNL_CLEANUP_ENABLED=true`). Local API keys for `llama-server` are generated randomly in memory on every start.
+All settings in `.env` have safe defaults (`SAYTYPE_DEFAULT_LANG=auto`, `SAYTYPE_ASR_THREADS=8`, `SAYTYPE_LLAMA_GPU_LAYERS=99`, `SAYTYPE_HOTKEY_MODE=hold`, `SAYTYPE_CLEANUP_ENABLED=true`). Local API keys for `llama-server` are generated randomly in memory on every start.
 
 ### 3. Build
 
@@ -46,23 +46,32 @@ cargo build --release --workspace
 ### 4. Run
 
 ```powershell
-.\target\release\etrnl-voice.exe
+.\target\release\saytype.exe
 ```
 
 Use `--minimized` to start directly in the system tray with zero WebView2 memory.
 
+### 5. Build the installer (optional)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
+```
+
+Makes `target/installer/sayType-<version>-setup.exe`: one file with all models, `llama-server` and the VC++ runtime inside. It installs for the current user without admin rights, in two clicks, and starts with Windows unless the switch is turned off. Needs Visual Studio with the C++ tools.
+
 ## Workspace Layout
 
-- `crates/etrnl-core` — core Rust engine (hotkey hook, lock-free audio capture, streaming TinyASR, `llama-server` supervisor with Win32 Job Object, cleanup safety gate, clipboard paste, native Win32/`tiny-skia` overlay)
+- `crates/saytype-core` — core Rust engine (hotkey hook, lock-free audio capture, streaming TinyASR, `llama-server` supervisor with Win32 Job Object, cleanup safety gate, clipboard paste, native Win32/`tiny-skia` overlay)
 - `crates/asr-cli` — standalone CLI for WAV transcription, thread benchmarking, and live microphone testing
 - `src-tauri` — Tauri v2 desktop wrapper, system tray, and lazy window lifecycle
+- `setup` — the installer and uninstaller window, and the packer that appends the program files to it
 - `ui` — minimal dual-theme interface (Vite + TypeScript + plain CSS, bundled offline fonts)
 - `vendor/tinyasr` — vendored source of `tinyasr` (commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`)
 - `scripts/download-models.ps1` — downloads and verifies models and `llama-server`
 
 ## Known Limitations
 
-- Windows prevents non-elevated apps from sending `Ctrl + V` into windows running as Administrator. In that case, etrnlVoice copies the text to the clipboard and shows `Copied (admin window)` on the pill.
+- Windows prevents non-elevated apps from sending `Ctrl + V` into windows running as Administrator. In that case, sayType copies the text to the clipboard and shows `Copied (admin window)` on the pill.
 - Spokenly Cleanup 1 does not support Polish or Ukrainian: that text stays raw. German, French and Spanish are supported, with lower quality than English.
 
 ## License

@@ -10,7 +10,7 @@ use windows::Win32::System::Registry::{
 use windows::core::PCWSTR;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const VALUE_NAME: &str = "etrnlVoice";
+const VALUE_NAME: &str = "sayType";
 
 fn wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s)

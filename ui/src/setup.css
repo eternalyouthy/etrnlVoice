@@ -1,0 +1,90 @@
+/* Setup window; everything else comes from styles.css */
+.setup-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.setup-brand > * {
+  pointer-events: none;
+}
+
+.setup-main {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  padding: 26px 28px 0;
+}
+
+.setup-title {
+  max-width: 540px;
+  font-size: 38px;
+  line-height: 46px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  text-wrap: balance;
+}
+
+.setup-sub {
+  max-width: 460px;
+  margin-top: 12px;
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--text-muted);
+}
+
+.setup-footer {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 96px;
+  padding: 0 28px 12px;
+}
+
+.setup-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  /* Keeps the words readable over the dots */
+  padding: 9px 16px 9px 10px;
+  border-radius: 12px;
+  background: var(--card-bg);
+  box-shadow: var(--ctrl-shadow);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.setup-go {
+  height: 48px;
+  min-width: 168px;
+  margin-left: auto;
+  padding: 0 28px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--accent-bg);
+  box-shadow: var(--accent-shadow);
+  color: var(--on-accent);
+  font: 600 16px "Onest", system-ui, sans-serif;
+  cursor: pointer;
+  transition: filter 120ms ease, transform 120ms ease;
+}
+
+.setup-go:hover {
+  filter: brightness(1.1);
+}
+
+.setup-go:active {
+  transform: scale(0.98);
+}
+
+.setup-go:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+#app [hidden] {
+  display: none;
+}

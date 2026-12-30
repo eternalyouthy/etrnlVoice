@@ -234,7 +234,7 @@ impl LlamaSupervisor {
     /// Call when a cleanup request failed: starts the server again if it has crashed.
     pub fn check_health_and_maybe_restart(self: &Arc<Self>) {
         let this = Arc::clone(self);
-        let _ = thread::Builder::new().name("etrnl-llama-check".into()).spawn(move || {
+        let _ = thread::Builder::new().name("saytype-llama-check".into()).spawn(move || {
             // Requests fail a moment before a crashing process is gone.
             for _ in 0..20 {
                 if this.restart_if_crashed() {
@@ -291,7 +291,7 @@ impl LlamaSupervisor {
         let listener = Arc::clone(&self.listener);
 
         let _ = thread::Builder::new()
-            .name("etrnl-llama-sup".into())
+            .name("saytype-llama-sup".into())
             .spawn(move || {
                 let give_up = || {
                     set_status_if_gen(&inner, generation, CleanupServerStatus::Unavailable, &listener)

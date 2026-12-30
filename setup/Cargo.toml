@@ -1,0 +1,38 @@
+[package]
+name = "saytype-setup"
+version = "1.1.1"
+edition = "2024"
+license = "MIT"
+description = "sayType Setup"
+
+[[bin]]
+name = "saytype-setup"
+path = "src/main.rs"
+
+# Appends the program files to the built setup exe
+[[bin]]
+name = "saytype-pack"
+path = "src/pack.rs"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+winreg = "0.55"
+zstd = "0.13"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,9 +1,9 @@
 [package]
-name = "etrnl-core"
-version = "1.0.0"
+name = "saytype-core"
+version = "1.1.1"
 edition = "2024"
 license = "MIT"
-description = "Core offline dictation engine for etrnlVoice"
+description = "Core offline dictation engine for sayType"
 
 [dependencies]
 tinyasr = { path = "../../vendor/tinyasr" }

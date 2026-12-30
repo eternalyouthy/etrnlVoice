@@ -1,11 +1,11 @@
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use etrnl_core::EtrnlEngine;
-use etrnl_core::insert::copy_to_clipboard_excluded;
-use etrnl_core::is_windows_light_theme;
-use etrnl_core::single_instance;
-use etrnl_core::state::{AppSnapshot, LanguageSetting, UserSettings};
+use saytype_core::SayTypeEngine;
+use saytype_core::insert::copy_to_clipboard_excluded;
+use saytype_core::is_windows_light_theme;
+use saytype_core::single_instance;
+use saytype_core::state::{AppSnapshot, LanguageSetting, UserSettings};
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -36,13 +36,13 @@ const LANGUAGES: [(LanguageSetting, &str, &str); 7] = [
 ];
 
 struct AppCtx {
-    engine: Arc<EtrnlEngine>,
+    engine: Arc<SayTypeEngine>,
     quitting: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Serialize)]
 struct LevelsPayload {
-    bands: [f32; etrnl_core::audio::LEVEL_BANDS],
+    bands: [f32; saytype_core::audio::LEVEL_BANDS],
     rms: f32,
 }
 
@@ -108,7 +108,7 @@ fn open_or_focus_window(app: &AppHandle) {
     }
 
     let builder = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-        .title("etrnlVoice")
+        .title("sayType")
         .decorations(false)
         .resizable(true)
         .maximizable(false)
@@ -144,19 +144,19 @@ fn open_or_focus_window(app: &AppHandle) {
 }
 
 fn tray_tooltip(hotkey_keys: &[String]) -> String {
-    format!("etrnlVoice — {} to dictate", hotkey_keys.join(" + "))
+    format!("sayType — {} to dictate", hotkey_keys.join(" + "))
 }
 
 fn build_tray(
     app: &AppHandle,
-    engine: &Arc<EtrnlEngine>,
+    engine: &Arc<SayTypeEngine>,
     quitting: &Arc<AtomicBool>,
 ) -> tauri::Result<(
     CheckMenuItem<tauri::Wry>,
     Vec<CheckMenuItem<tauri::Wry>>,
 )> {
     let snap = engine.snapshot();
-    let open_item = MenuItem::with_id(app, "open", "Open etrnlVoice", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "open", "Open sayType", true, None::<&str>)?;
     let cleanup_item = CheckMenuItem::with_id(
         app,
         "cleanup",
@@ -177,7 +177,7 @@ fn build_tray(
         lang_items.iter().map(|i| i as &dyn IsMenuItem<tauri::Wry>).collect();
     let lang_menu = Submenu::with_items(app, "Language", true, &lang_refs)?;
 
-    let quit_item = MenuItem::with_id(app, "quit", "Quit etrnlVoice", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit sayType", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
@@ -234,13 +234,13 @@ pub fn run() {
     let start_minimized = std::env::args().any(|a| a == "--minimized");
     // Two copies would both answer the hotkey and paste everything twice.
     let Some(instance) = single_instance::take_over() else {
-        eprintln!("Another copy of etrnlVoice is running and does not quit");
+        eprintln!("Another copy of sayType is running and does not quit");
         std::process::exit(1);
     };
-    let engine = match EtrnlEngine::start() {
+    let engine = match SayTypeEngine::start() {
         Ok(e) => e,
         Err(err) => {
-            eprintln!("Failed starting etrnlVoice engine: {err}");
+            eprintln!("Failed starting sayType engine: {err}");
             std::process::exit(1);
         }
     };
@@ -311,7 +311,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error building etrnlVoice");
+        .expect("error building sayType");
 
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { api, .. } = event {

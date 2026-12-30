@@ -1,11 +1,11 @@
 {
-  "name": "etrnl-voice-ui",
+  "name": "saytype-ui",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && vite build --mode setup",
     "preview": "vite preview"
   },
   "dependencies": {
