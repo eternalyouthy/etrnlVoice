@@ -7,11 +7,12 @@ Minimalist, fully offline voice dictation for Windows. Hold `Ctrl + Space` (or y
 - **Global hotkey (`Ctrl + Space`)** with `Hold` (default) or `Toggle` mode (`Esc` cancels). Change it in Settings by pressing the keys you want. The keys of the hotkey are hidden from other apps, so IDE autocomplete and IME shortcuts do not misfire.
 - **Native floating dictation overlay** (Win32 + `tiny-skia`): no frame or background, only the voice itself in one of five styles (Wave, Tape, Silhouette, Bars, Beam) while listening, a calm gliding pulse while processing, and an `Inserted` confirmation. It reads how light the screen behind it is (kept in memory only) and picks colors that show on it; frames follow the display refresh, zero focus theft (`WS_EX_NOACTIVATE`), DPI-aware multi-monitor placement, and 0% CPU usage when idle.
 - **Minimal dual-theme UI** (lazy Tauri v2 + WebView2): neutral dark/light palette that follows Windows live via `prefers-color-scheme`, bundled offline `Onest` + `Comfortaa` fonts, a hero transcript view with a voice-reactive dot field, settings that slide in over the right side, a custom accent color, a two-color gradient or a gradient that flows between the two (on the pill too), and WebView2 destruction on close so background UI memory drops to 0 MB.
-- **Fast local speech recognition** via vendored [tinyasr](https://github.com/dkaraush/tinyasr) (quantized INT4 models + Silero VAD + `tinylid` auto language detection). Dictation in Russian, English, German, French, Spanish and Polish with streaming decode and active-window context biasing; `Auto` picks the language again from the whole phrase when you stop, preferring Russian and English unless the speech is unmistakably in another language. Models beyond English/Russian load when their language is first spoken.
+- **Fast local speech recognition** via vendored [tinyasr](https://github.com/dkaraush/tinyasr) (quantized INT4 models + Silero VAD + `tinylid` auto language detection). Streaming decode with active-window context biasing.
+- **Languages:** English, Russian, German, French, Spanish and Polish; `Auto` can also recognize Ukrainian. Four recognition models (about 130 MB to download in total) cover them all and come with the setup, so there is nothing to download per language. `Auto` picks the language again from the whole phrase when you stop, preferring Russian and English unless the speech is unmistakably in another language. Models beyond English/Russian load when their language is first spoken.
 - **Local speech cleanup** via [Spokenly Cleanup 1](https://huggingface.co/spokenly/cleanup-1-gguf) (`llama-server` Vulkan build) with **GPU (default) / CPU** toggle and strict safety checks:
   - Falls back to the raw transcript on timeout, crash, truncation, aggressive deletion, dropped numbers/links/negations, or unexpected expansion.
   - Never censors profanity.
-  - Automatically skipped for Polish and Ukrainian, which the cleanup model does not support.
+  - Works best in English; the model also supports Russian, German, French and Spanish, with lower quality. Polish and Ukrainian are not supported, so their text is left as recognized.
   - Not launched at all when cleanup is turned off.
 - **Privacy by design:** audio and dictated text are never written to disk or logged. Clipboard writes exclude Windows clipboard history and restore the previous clipboard after paste.
 
@@ -72,7 +73,7 @@ Makes `target/installer/typeless-<version>-setup.exe`: one small file with the p
 ## Known Limitations
 
 - Windows prevents non-elevated apps from sending `Ctrl + V` into windows running as Administrator. In that case, typeless copies the text to the clipboard and shows `Copied (admin window)` on the pill.
-- Spokenly Cleanup 1 does not support Polish or Ukrainian: that text stays raw. German, French and Spanish are supported, with lower quality than English.
+- Spokenly Cleanup 1 does not support Polish or Ukrainian: that text stays raw. Russian, German, French and Spanish are cleaned up with lower quality than English.
 
 ## License
 
