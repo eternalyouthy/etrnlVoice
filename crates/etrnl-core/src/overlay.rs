@@ -34,9 +34,12 @@ use windows::core::PCWSTR;
 use crate::audio::SharedLevels;
 use crate::backdrop::{Area, Backdrop, BackdropWatcher};
 use crate::state::{
-    AccentMode, DEFAULT_ACCENT_HUE, DEFAULT_ACCENT_HUE2, OverlayPosition, OverlayStyle, UserSettings,
+    AccentMode, DEFAULT_ACCENT_HUE2, OverlayPosition, OverlayStyle, UserSettings,
 };
-use crate::visual::{FIELD_W, Stage, VoiceMotion, draw_processing, draw_voice, round_stroke, text_inks};
+use crate::visual::{FIELD_W, Stage, VoiceMotion, draw_processing, draw_voice, round_stroke, text_ink};
+
+/// The hue the overlay palette was drawn in; accents turn it from here.
+const DESIGN_HUE: f32 = 227.0;
 
 const WM_OVERLAY_UPDATE: u32 = WM_APP + 17;
 /// Screens faster than this get a frame every second (third, ...) refresh.
@@ -48,9 +51,8 @@ pub const CANVAS_LOGICAL_H: f32 = 132.0;
 /// From the edge of the screen to the middle line.
 const EDGE_GAP: f32 = 50.0;
 const TIMER_GAP: f32 = 9.0;
-const TIMER_PX: f32 = 14.5;
-const LABEL_PX: f32 = 15.0;
-const OUTLINE: f32 = 1.7;
+const TIMER_PX: f32 = 15.5;
+const LABEL_PX: f32 = 16.0;
 /// How often to check what is behind the overlay.
 const BACKDROP_EVERY: Duration = Duration::from_millis(300);
 
@@ -406,9 +408,9 @@ impl Renderer {
         frame
     }
 
-    /// Letters and outline at a place on the canvas, `u` running 0-1 from left to right.
-    fn inks(&self, u: f32) -> ([u8; 3], [u8; 3]) {
-        text_inks(self.accent, u, self.accent_time, self.backdrop.light(u))
+    /// Text colour at a place on the canvas, `u` running 0-1 from left to right.
+    fn ink(&self, u: f32) -> [u8; 3] {
+        text_ink(self.accent, u, self.accent_time, self.backdrop.light(u))
     }
 
     fn draw_timer(&self, pixmap: &mut Pixmap, cx: f32, cy: f32, scale: f32, alpha: f32) {
@@ -416,8 +418,7 @@ impl Renderer {
         if let Some(font) = &self.font {
             let text = format!("{}:{:02}", secs / 60, secs % 60);
             let left = cx + (FIELD_W * 0.5 + TIMER_GAP) * scale;
-            let inks = self.inks(0.92);
-            draw_outlined(pixmap, font, &text, TIMER_PX * scale, left, cy, inks, OUTLINE * scale, alpha);
+            draw_text(pixmap, font, &text, TIMER_PX * scale, left, cy, self.ink(0.92), alpha);
         }
     }
 
@@ -427,7 +428,7 @@ impl Renderer {
         let px = LABEL_PX * scale;
         let icon = if *check { 25.0 * scale } else { 0.0 };
         let left = cx - (icon + measure_text_width(font, text, px)) * 0.5;
-        let inks = self.inks(0.5);
+        let ink = self.ink(0.5);
         if *check {
             let at = |x: f32, y: f32| (left + x * scale, cy + (y - 9.0) * scale);
             let mut pb = PathBuilder::new();
@@ -436,14 +437,12 @@ impl Renderer {
             pb.line_to(x1, y1);
             pb.line_to(x2, y2);
             if let Some(path) = pb.finish() {
-                for (rgb, width) in [(inks.1, 2.4 + OUTLINE * 2.0), (inks.0, 2.4)] {
-                    let mut paint = Paint { anti_alias: true, ..Paint::default() };
-                    paint.set_color(rgba(rgb, self.label_alpha));
-                    pixmap.stroke_path(&path, &paint, &round_stroke(width * scale), Transform::identity(), None);
-                }
+                let mut paint = Paint { anti_alias: true, ..Paint::default() };
+                paint.set_color(rgba(ink, self.label_alpha));
+                pixmap.stroke_path(&path, &paint, &round_stroke(2.4 * scale), Transform::identity(), None);
             }
         }
-        draw_outlined(pixmap, font, text, px, left + icon, cy, inks, OUTLINE * scale, self.label_alpha);
+        draw_text(pixmap, font, text, px, left + icon, cy, ink, self.label_alpha);
     }
 
     /// Fades the whole picture, and opens it from the middle behind a soft edge.
@@ -485,7 +484,7 @@ pub struct Accent {
 impl Default for Accent {
     fn default() -> Self {
         Self {
-            hue: DEFAULT_ACCENT_HUE as f32,
+            hue: DESIGN_HUE,
             hue2: DEFAULT_ACCENT_HUE2 as f32,
             mode: AccentMode::Solid,
         }
@@ -519,7 +518,7 @@ impl Accent {
     }
 
     pub(crate) fn tint(self, rgb: [u8; 3], u: f32, time: AccentTime) -> [u8; 3] {
-        let degrees = self.hue_at(u, time) - DEFAULT_ACCENT_HUE as f32;
+        let degrees = self.hue_at(u, time) - DESIGN_HUE;
         if degrees == 0.0 { rgb } else { rotate_hue(rgb, degrees) }
     }
 
@@ -565,7 +564,7 @@ fn centered_baseline(font: &Font, px: f32, cy: f32) -> f32 {
 }
 
 /// Digits all take the same room, so a running timer never shifts. A little extra keeps the
-/// outlines of neighbouring letters apart.
+/// letters easy to tell apart over a picture.
 fn advance_width(font: &Font, ch: char, px: f32) -> f32 {
     font.metrics(if ch.is_ascii_digit() { '0' } else { ch }, px).advance_width + px * 0.08
 }
@@ -574,74 +573,41 @@ fn measure_text_width(font: &Font, text: &str, px: f32) -> f32 {
     text.chars().map(|ch| advance_width(font, ch, px)).sum()
 }
 
-/// Text with an even outline of `radius`, readable on any background.
+/// Bare letters: nothing around or inside them, so the screen shows through.
 #[allow(clippy::too_many_arguments)]
-fn draw_outlined(
+fn draw_text(
     pixmap: &mut Pixmap,
     font: &Font,
     text: &str,
     px: f32,
     left: f32,
     cy: f32,
-    (letters, outline): ([u8; 3], [u8; 3]),
-    radius: f32,
+    ink: [u8; 3],
     opacity: f32,
 ) {
-    // The text goes into a coverage map first; the outline is that map grown by the radius.
-    let pad = radius.ceil() as i32 + 2;
-    let w = measure_text_width(font, text, px).ceil() as i32 + pad * 2 + 4;
-    let h = (px * 1.6).ceil() as i32 + pad * 2;
-    let (ox, oy) = (left.floor() as i32 - pad, (cy - h as f32 * 0.5).floor() as i32);
-    let mut cover = vec![0.0_f32; (w * h) as usize];
     let baseline = centered_baseline(font, px, cy);
+    let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
+    let data = pixmap.data_mut();
     let mut pen = left;
     for ch in text.chars() {
         let (m, bitmap) = font.rasterize(ch, px);
         let room = advance_width(font, ch, px);
-        let gx = (pen + (room - m.advance_width) * 0.5 + m.xmin as f32).round() as i32 - ox;
-        let gy = (baseline - m.height as f32 - m.ymin as f32).round() as i32 - oy;
+        let gx = (pen + (room - m.advance_width) * 0.5 + m.xmin as f32).round() as i32;
+        let gy = (baseline - m.height as f32 - m.ymin as f32).round() as i32;
         for (i, &c) in bitmap.iter().enumerate() {
             let (x, y) = (gx + (i % m.width) as i32, gy + (i / m.width) as i32);
-            if (0..w).contains(&x) && (0..h).contains(&y) {
-                let slot = &mut cover[(y * w + x) as usize];
-                *slot = slot.max(c as f32 / 255.0);
+            if c == 0 || !(0..pw).contains(&x) || !(0..ph).contains(&y) {
+                continue;
+            }
+            let a = c as f32 / 255.0 * opacity;
+            let slot = ((y * pw + x) * 4) as usize;
+            // Premultiplied.
+            for (k, value) in [ink[0], ink[1], ink[2], 255].into_iter().enumerate() {
+                let under = data[slot + k] as f32 * (1.0 - a);
+                data[slot + k] = (value as f32 * a + under).round().min(255.0) as u8;
             }
         }
         pen += room;
-    }
-
-    let reach = radius.ceil() as i32;
-    let brush: Vec<(i32, i32, f32)> = (-reach..=reach)
-        .flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)))
-        .map(|(dx, dy)| (dx, dy, (radius + 0.5 - ((dx * dx + dy * dy) as f32).sqrt()).clamp(0.0, 1.0)))
-        .filter(|b| b.2 > 0.0)
-        .collect();
-    let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
-    let data = pixmap.data_mut();
-    for y in 0..h {
-        for x in 0..w {
-            let (px_x, px_y) = (x + ox, y + oy);
-            if !(0..pw).contains(&px_x) || !(0..ph).contains(&px_y) {
-                continue;
-            }
-            let grown = brush
-                .iter()
-                .filter(|(dx, dy, _)| (0..w).contains(&(x + dx)) && (0..h).contains(&(y + dy)))
-                .map(|(dx, dy, k)| cover[((y + dy) * w + x + dx) as usize] * k)
-                .fold(0.0_f32, f32::max);
-            if grown <= 0.003 {
-                continue;
-            }
-            let text_a = cover[(y * w + x) as usize];
-            let i = ((px_y * pw + px_x) * 4) as usize;
-            // Premultiplied: the letters over the outline, then both over what is there.
-            let a = (text_a + grown * (1.0 - text_a)) * opacity;
-            for k in 0..3 {
-                let c = (letters[k] as f32 * text_a + outline[k] as f32 * grown * (1.0 - text_a)) * opacity;
-                data[i + k] = (c + data[i + k] as f32 * (1.0 - a)).round().min(255.0) as u8;
-            }
-            data[i + 3] = (255.0 * a + data[i + 3] as f32 * (1.0 - a)).round().min(255.0) as u8;
-        }
     }
 }
 
@@ -1021,10 +987,24 @@ mod tests {
                         pm = r.render_frame_dt(w, h, scale, &levels, 0.05);
                     }
                     let what = format!("{style:?} {mode:?} at scale {scale}");
-                    assert!(count_visible(&pm) > 500, "{what} rendered empty");
+                    assert!(count_visible(&pm) > 250, "{what} rendered empty");
                     assert!(border_max_alpha(&pm) < 12, "{what} clipped at {}", border_max_alpha(&pm));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_inside_of_a_zero_stays_clear() {
+        let r = Renderer::new();
+        let font = r.font.as_ref().unwrap();
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let px = TIMER_PX * scale;
+            let mut pm = Pixmap::new(80, 80).unwrap();
+            draw_text(&mut pm, font, "0", px, 20.0, 40.0, [255, 80, 120], 1.0);
+            let middle = (20.0 + advance_width(font, '0', px) * 0.5) as u32;
+            assert!(count_visible(&pm) > 40);
+            assert_eq!(pm.pixel(middle, 40).unwrap().alpha(), 0, "scale {scale}");
         }
     }
 

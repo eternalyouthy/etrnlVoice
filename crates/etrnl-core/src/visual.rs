@@ -199,16 +199,23 @@ fn luma(rgb: [u8; 3]) -> f32 {
     (0.2126 * rgb[0] as f32 + 0.7152 * rgb[1] as f32 + 0.0722 * rgb[2] as f32) / 255.0
 }
 
-/// Letters and their outline, both in the accent: light on deep over a dark background, deep on
-/// pale over a light one. `light` is that of the backdrop.
-pub(crate) fn text_inks(accent: Accent, u: f32, time: AccentTime, light: f32) -> ([u8; 3], [u8; 3]) {
-    let letters = mix(accent.tint([0xA0, 0xB6, 0xFF], u, time), deep_tint(accent, INK, u, time), light);
-    let outline = mix(
-        deep_tint(accent, [0x16, 0x2C, 0x96], u, time),
-        accent.tint([0xBC, 0xCB, 0xFF], u, time),
-        light,
-    );
-    (letters, outline)
+/// Text in the accent: bright over a dark background, deep over a light one. `light` is that of
+/// the backdrop.
+pub(crate) fn text_ink(accent: Accent, u: f32, time: AccentTime, light: f32) -> [u8; 3] {
+    mix(bright_tint(accent, [0x74, 0x94, 0xFF], u, time), deep_tint(accent, INK, u, time), light)
+}
+
+/// A colour for a dark background that must not pass for white. The same shade in cyan or yellow is
+/// far brighter than in blue; taking the excess mostly from the weakest channel makes it vivid
+/// rather than dull.
+fn bright_tint(accent: Accent, blue: [u8; 3], u: f32, time: AccentTime) -> [u8; 3] {
+    let rgb = accent.tint(blue, u, time);
+    let excess = ((luma(rgb) - 0.70) * 255.0).max(0.0);
+    let (max, min) = (rgb.into_iter().max().unwrap_or(0) as f32, rgb.into_iter().min().unwrap_or(0) as f32);
+    rgb.map(|c| {
+        let weakness = (max - c as f32) / (max - min).max(1.0);
+        (c as f32 - excess * (0.35 + weakness)).max(0.0).round() as u8
+    })
 }
 
 /// A colour that has to stand out from white. The design's blues do; the same shade in yellow or
@@ -258,7 +265,7 @@ impl Stage<'_> {
     }
 
     fn ink(&self, u: f32, (dark, light): Pair) -> [u8; 3] {
-        let dark = self.accent.tint(dark, u, self.time);
+        let dark = bright_tint(self.accent, dark, u, self.time);
         mix(dark, deep_tint(self.accent, light, u, self.time), self.light(u))
     }
 
@@ -552,11 +559,12 @@ mod tests {
             let accent = Accent { hue: hue as f32, ..Accent::default() };
             let rgb = deep_tint(accent, INK, 0.5, AccentTime::default());
             assert!(luma(rgb) < 0.4, "hue {hue}: {rgb:?}");
-            for light in [0.0, 1.0] {
-                let (letters, outline) = text_inks(accent, 0.5, AccentTime::default(), light);
-                let gap = (luma(letters) - luma(outline)).abs();
-                assert!(gap > 0.35, "hue {hue}, light {light}: {letters:?} on {outline:?}");
-            }
+            let bright = text_ink(accent, 0.5, AccentTime::default(), 0.0);
+            let vividness = bright.iter().max().unwrap() - bright.iter().min().unwrap();
+            assert!(vividness > 135, "hue {hue}: {bright:?} looks white");
+            let on_dark = luma(bright);
+            let on_light = luma(text_ink(accent, 0.5, AccentTime::default(), 1.0));
+            assert!(on_dark > 0.45 && on_light < 0.4, "hue {hue}: {on_dark} on dark, {on_light} on light");
         }
     }
 }

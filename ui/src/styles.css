@@ -120,11 +120,11 @@
   color-scheme: dark light;
 
   /* Accent hues left to right, set from main.ts; all equal for a solid color */
-  --h-left: 227;
-  --h-mid: 227;
-  --h-right: 227;
-  --h-from: 227;
-  --h-to: 227;
+  --h-left: 232;
+  --h-mid: 232;
+  --h-right: 232;
+  --h-from: 232;
+  --h-to: 232;
   --on-accent: #FFFFFF;
   --ink-l: 56%;
 
@@ -152,9 +152,7 @@
   --backdrop: rgba(0, 0, 0, 0.62);
   --link: hsl(var(--h-mid) 100% 78%);
 
-  --logo-top: hsl(var(--h-left) 100% 78%);
-  --logo-bottom: hsl(var(--h-right) 100% 62%);
-  --logo-filter: drop-shadow(0 0 6px hsl(var(--h-mid) 100% 65% / 0.55));
+  --logo: hsl(var(--h-mid) 100% 60%);
 
   --glow-l: 60%;
   --glow-a: 0.52;
@@ -189,9 +187,7 @@
     --backdrop: rgba(10, 10, 10, 0.38);
     --link: hsl(var(--h-mid) 92% var(--ink-l));
 
-    --logo-top: hsl(var(--h-left) 100% calc(var(--ink-l) + 8%));
-    --logo-bottom: hsl(var(--h-right) 92% var(--ink-l));
-    --logo-filter: none;
+    --logo: hsl(var(--h-mid) 92% var(--ink-l));
 
     --glow-a: 0.34;
 
@@ -268,7 +264,7 @@ body {
   height: 300px;
   background: radial-gradient(
     50% 50% at 50% 50%,
-    hsl(var(--h, 227) 100% var(--glow-l) / var(--glow-a)),
+    hsl(var(--h, 232) 100% var(--glow-l) / var(--glow-a)),
     transparent 100%
   );
   transform-origin: 50% 100%;
@@ -335,19 +331,11 @@ body {
 }
 
 .brand-mark {
-  height: 20px;
-  width: auto;
+  height: 26px;
+  width: 26px;
   display: block;
   flex-shrink: 0;
-  filter: var(--logo-filter);
-}
-
-.logo-stop-top {
-  stop-color: var(--logo-top);
-}
-
-.logo-stop-bottom {
-  stop-color: var(--logo-bottom);
+  color: var(--logo);
 }
 
 .brand-name {
@@ -587,7 +575,7 @@ body {
   height: 16px;
   border: 2.5px solid #FFFFFF;
   border-radius: 50%;
-  background: hsl(var(--thumb, 227) 100% 60%);
+  background: hsl(var(--thumb, 232) 100% 60%);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 
@@ -983,10 +971,10 @@ body {
   border-radius: 2px;
   background: linear-gradient(
     180deg,
-    hsl(var(--h, 227) 100% var(--wave-top-l)),
-    hsl(var(--h, 227) 100% var(--wave-bottom-l))
+    hsl(var(--h, 232) 100% var(--wave-top-l)),
+    hsl(var(--h, 232) 100% var(--wave-bottom-l))
   );
-  box-shadow: 0 0 10px hsl(var(--h, 227) 100% 65% / var(--wave-glow-a));
+  box-shadow: 0 0 10px hsl(var(--h, 232) 100% 65% / var(--wave-glow-a));
 }
 
 .bottom-right {
@@ -1131,7 +1119,7 @@ body {
 
 .about-icon svg {
   width: 30px;
-  filter: var(--logo-filter);
+  color: var(--logo);
 }
 
 .about-name {
@@ -1203,13 +1191,10 @@ body {
   transition: color 130ms ease;
 }
 
-/* Accessible focus rings */
-button:focus-visible,
-input[type="range"]:focus-visible,
-select:focus-visible,
-.switch input:focus-visible + .switch-track {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+/* No focus rings, by the owner's choice: they lit up on the last clicked control at any key press */
+:focus,
+:focus-visible {
+  outline: none;
 }
 
 .hidden {

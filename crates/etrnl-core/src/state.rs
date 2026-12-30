@@ -162,8 +162,8 @@ pub enum OverlayStyle {
     Beam,
 }
 
-/// The brand blue.
-pub const DEFAULT_ACCENT_HUE: u16 = 227;
+/// The brand blue, the same as on the app icon.
+pub const DEFAULT_ACCENT_HUE: u16 = 232;
 /// Violet, a gentle gradient away from the blue.
 pub const DEFAULT_ACCENT_HUE2: u16 = 287;
 

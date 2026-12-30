@@ -222,7 +222,7 @@ function showSettings(show: boolean) {
   btnViewToggle.setAttribute("aria-pressed", show ? "true" : "false");
 }
 
-const DEFAULT_HUE = 227;
+const DEFAULT_HUE = 232;
 
 /** Relative luminance (WCAG) of an HSL color. */
 function luminance(h: number, s: number, l: number): number {
@@ -578,7 +578,28 @@ function wireSeg<T extends string>(container: HTMLElement, onChange: (val: T) =>
   });
 }
 
+/** A control clicked with the mouse must not keep the keyboard: the next key press, such as the
+ *  space of the dictation hotkey, would press it again or pick another microphone. */
+function releaseKeyboardAfterMouse() {
+  let byMouse = false;
+  document.addEventListener("pointerdown", () => (byMouse = true), true);
+  document.addEventListener("keydown", () => (byMouse = false), true);
+  const release = () => {
+    const active = document.activeElement;
+    if (byMouse && (active instanceof HTMLButtonElement || active instanceof HTMLInputElement)) active.blur();
+  };
+  document.addEventListener("click", release);
+  // The list stays focused while it is open, so letters and space are ignored there instead.
+  selectMic.addEventListener("keydown", (ev) => {
+    if (ev.key.length === 1) ev.preventDefault();
+  });
+  selectMic.addEventListener("change", () => {
+    if (byMouse) selectMic.blur();
+  });
+}
+
 async function init() {
+  releaseKeyboardAfterMouse();
   const win = getCurrentWindow();
 
   el("btn-minimize").addEventListener("click", () => {

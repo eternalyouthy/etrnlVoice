@@ -26,33 +26,22 @@
             title="About etrnlVoice"
             aria-haspopup="dialog"
           >
-            <svg
-              class="brand-mark"
-              viewBox="2 19 96 61"
-              fill="none"
-              aria-hidden="true"
-            >
-              <defs>
-                <linearGradient
-                  id="ev-logo-grad"
-                  x1="0"
-                  y1="20"
-                  x2="0"
-                  y2="80"
-                  gradientUnits="userSpaceOnUse"
-                >
-                  <stop offset="0%" class="logo-stop-top" />
-                  <stop offset="100%" class="logo-stop-bottom" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M12.5 53 C27 53 41 48 41 37 C41 29 35 25 28 25 C16 25 9 36 9 49 C9 64 17 74 28 74 C43 74 44 36 54 36 C62 36 62 74 71 74 C80 74 84 48 91 27"
-                fill="none"
-                stroke="url(#ev-logo-grad)"
-                stroke-width="11"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
+            <svg class="brand-mark" viewBox="0 0 100 100" aria-hidden="true">
+              <g id="ev-mark">
+                <path
+                  d="M14 12C22 12 26 15 26 22C26 15 30 12 38 12M26 22V78M14 88C22 88 26 85 26 78C26 85 30 88 38 88"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="11"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <g fill="currentColor">
+                  <rect x="40.5" y="25" width="11" height="50" rx="5.5" />
+                  <rect x="60.5" y="35" width="11" height="30" rx="5.5" />
+                  <rect x="80.5" y="43" width="11" height="14" rx="5.5" />
+                </g>
+              </g>
             </svg>
             <span class="brand-name">etrnlVoice</span>
           </button>
@@ -264,14 +253,8 @@
       <div class="about-card">
         <div class="about-head">
           <span class="about-icon">
-            <svg viewBox="2 19 96 61" fill="none" aria-hidden="true">
-              <path
-                d="M12.5 53 C27 53 41 48 41 37 C41 29 35 25 28 25 C16 25 9 36 9 49 C9 64 17 74 28 74 C43 74 44 36 54 36 C62 36 62 74 71 74 C80 74 84 48 91 27"
-                stroke="url(#ev-logo-grad)"
-                stroke-width="11"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
+            <svg viewBox="0 0 100 100" aria-hidden="true">
+              <use href="#ev-mark" />
             </svg>
           </span>
           <div>
