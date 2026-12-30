@@ -399,7 +399,7 @@ impl ActiveCapture {
         let levels_w = levels.clone();
 
         let worker = thread::Builder::new()
-            .name("saytype-audio".into())
+            .name("typeless-audio".into())
             .spawn(move || {
                 let mut mic = Some(first);
                 let mut raw_buf = Vec::new();

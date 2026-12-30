@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("stage1", "all")]
+    [ValidateSet("runtime", "stage1", "all")]
     [string]$Scope = "all",
     [switch]$Force
 )
@@ -13,16 +13,10 @@ $BinDir = Join-Path $RootDir "bin"
 New-Item -ItemType Directory -Force -Path $ModelsDir | Out-Null
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
-$TinyAsrCommit = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
-$CleanupRevision = "79936c95e5c0ea9162ae7a435e64cb3127020e36"
 $LlamaReleaseTag = "b13805"
 
-$CleanupFile = @{
-    Name   = "cleanup-1-q8_0.gguf"
-    Url    = "https://huggingface.co/spokenly/cleanup-1-gguf/resolve/$CleanupRevision/cleanup-1-q8_0.gguf"
-    Sha256 = "66509e0fe1578d2ac4b0773c79a6c83e8d6f218618dfe11e4532beacd999b6e8"
-    Target = Join-Path $ModelsDir "cleanup-1-q8_0.gguf"
-}
+# Shared with the setup, which downloads the same files. sha256 is that of the unpacked file.
+$Models = Get-Content (Join-Path $PSScriptRoot "models.json") -Raw | ConvertFrom-Json
 
 $LlamaArchive = @{
     Name   = "llama-$LlamaReleaseTag-bin-win-vulkan-x64.zip"
@@ -30,46 +24,6 @@ $LlamaArchive = @{
     Sha256 = "e1a5108f431c6aa7547f0b26a6470044854f774dbb8fc7f61ae4b87241736241"
     Target = Join-Path $BinDir "llama-$LlamaReleaseTag-bin-win-vulkan-x64.zip"
 }
-
-# Sha256 is that of the unpacked file.
-$TinyAsrModels = @(
-    @{
-        Name   = "en-ru-uk.tzf.gz"
-        Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/en-ru-uk.tzf.gz"
-        Sha256 = "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69"
-        Target = Join-Path $ModelsDir "en-ru-uk.tzf"
-    },
-    @{
-        Name   = "fr-de.tzf.gz"
-        Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/fr-de.tzf.gz"
-        Sha256 = "18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc"
-        Target = Join-Path $ModelsDir "fr-de.tzf"
-    },
-    @{
-        Name   = "en-es-it-pt.tzf.gz"
-        Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/en-es-it-pt.tzf.gz"
-        Sha256 = "93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3"
-        Target = Join-Path $ModelsDir "en-es-it-pt.tzf"
-    },
-    @{
-        Name   = "pl-cs-sk.tzf.gz"
-        Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/pl-cs-sk.tzf.gz"
-        Sha256 = "85fe86f3c4dd21c290d8e564def1b3c0b45c92590a39f17baf3205d16189ca84"
-        Target = Join-Path $ModelsDir "pl-cs-sk.tzf"
-    },
-    @{
-        Name   = "silero_vad.onnx.gz"
-        Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/silero_vad.onnx.gz"
-        Sha256 = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
-        Target = Join-Path $ModelsDir "silero_vad.onnx"
-    },
-    @{
-        Name   = "tinylid.bin.gz"
-        Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/tinylid.bin.gz"
-        Sha256 = "fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc"
-        Target = Join-Path $ModelsDir "tinylid.bin"
-    }
-)
 
 function Test-Sha256 {
     param(
@@ -148,8 +102,14 @@ function Expand-GzipFile {
     }
 }
 
-# Stage 1: Spokenly Cleanup 1 model and llama-server (Vulkan build)
-Invoke-DownloadFile -Url $CleanupFile.Url -Destination $CleanupFile.Target -ExpectedSha256 $CleanupFile.Sha256
+# Spokenly Cleanup 1 model
+if ($Scope -ne "runtime") {
+    foreach ($model in $Models | Where-Object { -not $_.gzip }) {
+        Invoke-DownloadFile -Url $model.url -Destination (Join-Path $ModelsDir $model.name) -ExpectedSha256 $model.sha256
+    }
+}
+
+# llama-server (Vulkan build), all that the "runtime" scope needs
 
 $LlamaServerExe = Join-Path $BinDir "llama-server.exe"
 if (-not $Force -and (Test-Path -LiteralPath $LlamaServerExe)) {
@@ -182,27 +142,28 @@ if (-not $Force -and (Test-Path -LiteralPath $LlamaServerExe)) {
 
 # Full scope: TinyASR models
 if ($Scope -eq "all") {
-    foreach ($model in $TinyAsrModels) {
-        if (-not $Force -and (Test-Sha256 -Path $model.Target -Expected $model.Sha256)) {
-            Write-Host "[skip] $($model.Target) (SHA256 verified)"
+    foreach ($model in $Models | Where-Object { $_.gzip }) {
+        $target = Join-Path $ModelsDir $model.name
+        if (-not $Force -and (Test-Sha256 -Path $target -Expected $model.sha256)) {
+            Write-Host "[skip] $target (SHA256 verified)"
             continue
         }
-        $gzPath = "$($model.Target).gz"
-        $newPath = "$($model.Target).new"
+        $gzPath = "$target.gz"
+        $newPath = "$target.new"
         # A leftover of an interrupted download must not pass for a finished one.
         if (Test-Path -LiteralPath $gzPath) {
             Remove-Item -LiteralPath $gzPath -Force
         }
-        Invoke-DownloadFile -Url $model.Url -Destination $gzPath -ExpectedSha256 ""
+        Invoke-DownloadFile -Url $model.url -Destination $gzPath -ExpectedSha256 ""
         Expand-GzipFile -Source $gzPath -Destination $newPath
         Remove-Item -LiteralPath $gzPath -Force
-        if (-not (Test-Sha256 -Path $newPath -Expected $model.Sha256)) {
+        if (-not (Test-Sha256 -Path $newPath -Expected $model.sha256)) {
             Remove-Item -LiteralPath $newPath -Force
-            Write-Error "SHA256 mismatch for $($model.Name). Expected: $($model.Sha256)"
+            Write-Error "SHA256 mismatch for $($model.name). Expected: $($model.sha256)"
             exit 1
         }
-        Move-Item -LiteralPath $newPath -Destination $model.Target -Force
-        Write-Host "[ok] $($model.Target) (SHA256 verified)"
+        Move-Item -LiteralPath $newPath -Destination $target -Force
+        Write-Host "[ok] $target (SHA256 verified)"
     }
 }
 

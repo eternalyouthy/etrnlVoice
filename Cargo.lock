@@ -2629,47 +2629,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "saytype"
-version = "1.1.1"
-dependencies = [
- "saytype-core",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
-]
-
-[[package]]
-name = "saytype-core"
-version = "1.1.1"
-dependencies = [
- "cpal",
- "crossbeam-channel",
- "dotenvy",
- "fontdue",
- "ringbuf",
- "serde",
- "serde_json",
- "tiny-skia",
- "tinyasr",
- "ureq",
- "windows",
-]
-
-[[package]]
-name = "saytype-setup"
-version = "1.1.1"
-dependencies = [
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "windows",
- "winreg 0.55.0",
- "zstd",
-]
-
-[[package]]
 name = "schemars"
 version = "0.8.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3663,6 +3622,49 @@ name = "typeid"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
+
+[[package]]
+name = "typeless"
+version = "1.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "typeless-core",
+]
+
+[[package]]
+name = "typeless-core"
+version = "1.1.1"
+dependencies = [
+ "cpal",
+ "crossbeam-channel",
+ "dotenvy",
+ "fontdue",
+ "ringbuf",
+ "serde",
+ "serde_json",
+ "tiny-skia",
+ "tinyasr",
+ "ureq",
+ "windows",
+]
+
+[[package]]
+name = "typeless-setup"
+version = "1.1.1"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tauri",
+ "tauri-build",
+ "windows",
+ "winreg 0.55.0",
+ "zstd",
+]
 
 [[package]]
 name = "typenum"

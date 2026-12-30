@@ -98,7 +98,7 @@ struct MutableState {
     last_dictation: Option<DictationRecord>,
 }
 
-pub struct SayTypeEngine {
+pub struct TypelessEngine {
     cfg: RuntimeConfig,
     mutable: Arc<Mutex<MutableState>>,
     levels: SharedLevels,
@@ -120,7 +120,7 @@ pub struct SayTypeEngine {
     llama_found: bool,
 }
 
-impl SayTypeEngine {
+impl TypelessEngine {
     pub fn start() -> Result<Arc<Self>, String> {
         let cfg = RuntimeConfig::load();
         let settings = cfg.load_user_settings();
@@ -236,7 +236,7 @@ impl SayTypeEngine {
 
         let eng_ev = Arc::clone(&engine);
         thread::Builder::new()
-            .name("saytype-events".into())
+            .name("typeless-events".into())
             .spawn(move || {
                 while let Ok(ev) = hk_rx.recv() {
                     eng_ev.handle_event(ev);
@@ -339,7 +339,7 @@ impl SayTypeEngine {
         let levels = self.levels.clone();
         let cb_slot = Arc::clone(&self.levels_cb);
         let _ = thread::Builder::new()
-            .name("saytype-levels".into())
+            .name("typeless-levels".into())
             .spawn(move || {
                 while !stop.load(Ordering::Acquire) {
                     if let Ok(g) = cb_slot.lock() {

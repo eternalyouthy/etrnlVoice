@@ -1,17 +1,17 @@
 [package]
-name = "saytype-setup"
+name = "typeless-setup"
 version = "1.1.1"
 edition = "2024"
 license = "MIT"
-description = "sayType Setup"
+description = "typeless Setup"
 
 [[bin]]
-name = "saytype-setup"
+name = "typeless-setup"
 path = "src/main.rs"
 
 # Appends the program files to the built setup exe
 [[bin]]
-name = "saytype-pack"
+name = "typeless-pack"
 path = "src/pack.rs"
 
 [features]
@@ -27,6 +27,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 winreg = "0.55"
 zstd = "0.13"
+flate2 = "1"
+sha2 = "0.11"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",

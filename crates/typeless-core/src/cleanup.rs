@@ -405,7 +405,7 @@ mod tests {
         );
         assert!(
             validate_cleanup(
-                "Open https://github.com/eternalyouthy/etrnlVoice please.",
+                "Open https://github.com/eternalyouthy/typeless please.",
                 "Open please.",
                 Some("eos"),
                 false

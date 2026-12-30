@@ -3,7 +3,7 @@ name = "asr-cli"
 version = "1.1.1"
 edition = "2024"
 license = "MIT"
-description = "Stage 2 CLI benchmark and live microphone test harness for sayType (TinyASR)"
+description = "Stage 2 CLI benchmark and live microphone test harness for typeless (TinyASR)"
 
 [dependencies]
 tinyasr = { path = "../../vendor/tinyasr" }

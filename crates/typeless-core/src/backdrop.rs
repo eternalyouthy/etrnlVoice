@@ -113,7 +113,7 @@ impl BackdropWatcher {
         let (tell, seen) = bounded(1);
         // A screen copy waits for the compositor, which would cost the overlay a frame.
         // The thread ends when the watcher is dropped.
-        let _ = thread::Builder::new().name("saytype-backdrop".into()).spawn(move || {
+        let _ = thread::Builder::new().name("typeless-backdrop".into()).spawn(move || {
             while let Ok(area) = asked.recv() {
                 if let Some(look) = Look::take(area) {
                     let _ = tell.try_send(look);

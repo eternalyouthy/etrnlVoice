@@ -1,0 +1,58 @@
+[
+  {
+    "name": "en-ru-uk.tzf",
+    "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/en-ru-uk.tzf.gz",
+    "gzip": true,
+    "download": 33400935,
+    "size": 38257705,
+    "sha256": "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69"
+  },
+  {
+    "name": "en-es-it-pt.tzf",
+    "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/en-es-it-pt.tzf.gz",
+    "gzip": true,
+    "download": 32201841,
+    "size": 36923569,
+    "sha256": "93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3"
+  },
+  {
+    "name": "fr-de.tzf",
+    "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/fr-de.tzf.gz",
+    "gzip": true,
+    "download": 32274593,
+    "size": 37013290,
+    "sha256": "18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc"
+  },
+  {
+    "name": "pl-cs-sk.tzf",
+    "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/pl-cs-sk.tzf.gz",
+    "gzip": true,
+    "download": 31813790,
+    "size": 39697123,
+    "sha256": "85fe86f3c4dd21c290d8e564def1b3c0b45c92590a39f17baf3205d16189ca84"
+  },
+  {
+    "name": "silero_vad.onnx",
+    "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/silero_vad.onnx.gz",
+    "gzip": true,
+    "download": 1936861,
+    "size": 2204103,
+    "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+  },
+  {
+    "name": "tinylid.bin",
+    "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/tinylid.bin.gz",
+    "gzip": true,
+    "download": 3878012,
+    "size": 4443098,
+    "sha256": "fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc"
+  },
+  {
+    "name": "cleanup-1-q8_0.gguf",
+    "url": "https://huggingface.co/spokenly/cleanup-1-gguf/resolve/79936c95e5c0ea9162ae7a435e64cb3127020e36/cleanup-1-q8_0.gguf",
+    "gzip": false,
+    "download": 639442784,
+    "size": 639442784,
+    "sha256": "66509e0fe1578d2ac4b0773c79a6c83e8d6f218618dfe11e4532beacd999b6e8"
+  }
+]

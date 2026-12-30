@@ -1,4 +1,4 @@
-//! `saytype-pack <setup exe> <folder with the program files> <output>`
+//! `typeless-pack <setup exe> <folder with the program files> <output>`
 
 #[allow(dead_code)] // reading is for the setup itself
 mod payload;
@@ -21,7 +21,7 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<(PathBuf, String)>) -> std::
 fn main() -> std::io::Result<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let [exe, folder, out] = args.as_slice() else {
-        eprintln!("Usage: saytype-pack <setup exe> <folder> <output>");
+        eprintln!("Usage: typeless-pack <setup exe> <folder> <output>");
         std::process::exit(2);
     };
     let mut files = Vec::new();

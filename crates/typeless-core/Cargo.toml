@@ -1,9 +1,9 @@
 [package]
-name = "saytype-core"
+name = "typeless-core"
 version = "1.1.1"
 edition = "2024"
 license = "MIT"
-description = "Core offline dictation engine for sayType"
+description = "Core offline dictation engine for typeless"
 
 [dependencies]
 tinyasr = { path = "../../vendor/tinyasr" }

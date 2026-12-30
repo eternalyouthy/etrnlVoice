@@ -1109,6 +1109,11 @@ body {
   justify-content: space-between;
 }
 
+.about-buttons {
+  display: flex;
+  gap: 8px;
+}
+
 .link {
   border: 0;
   border-radius: 4px;

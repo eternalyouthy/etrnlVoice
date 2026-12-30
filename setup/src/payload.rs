@@ -6,7 +6,7 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
-const MARK: &[u8; 8] = b"SAYTYPE1";
+const MARK: &[u8; 8] = b"TYPELESS";
 const TAIL: u64 = 16;
 
 #[derive(Serialize, Deserialize)]
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn packed_files_come_back_unchanged_and_damage_is_noticed() {
-        let dir = std::env::temp_dir().join(format!("saytype-payload-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("typeless-payload-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (exe, a, out) = (dir.join("exe"), dir.join("a"), dir.join("out"));
         std::fs::write(&exe, b"plain exe, longer than the tail").unwrap();

@@ -21,17 +21,20 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
 };
-use windows::core::{GUID, HSTRING, Interface, w};
+use windows::core::{GUID, HSTRING, Interface};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
 
-pub const APP_NAME: &str = "sayType";
-pub const APP_EXE: &str = "saytype.exe";
+pub const APP_NAME: &str = "typeless";
+/// Names files, folders and registry entries. Another dictation program is called Typeless,
+/// and sharing its folder or exe name would damage it.
+pub const APP_ID: &str = "typeless-voice";
+pub const APP_EXE: &str = "typeless-voice.exe";
 pub const UNINSTALL_EXE: &str = "uninstall.exe";
-/// What the program was called before 1.1.1.
-const OLD_NAME: &str = "etrnlVoice";
+/// What the program was called before, with the exe names of that time.
+const OLD_NAMES: [(&str, &str); 2] = [("sayType", "saytype.exe"), ("etrnlVoice", "etrnl-voice.exe")];
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\sayType";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\typeless-voice";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn hidden(program: &str) -> Command {
@@ -40,20 +43,30 @@ pub fn hidden(program: &str) -> Command {
     command
 }
 
-/// Asks a running sayType to quit, as a second copy of it would (see single_instance.rs).
 pub fn stop_app() {
+    stop(APP_ID, APP_EXE);
+}
+
+/// Copies under the earlier names would paste everything a second time.
+pub fn stop_old_apps() {
+    for (name, exe) in OLD_NAMES {
+        stop(name, exe);
+    }
+}
+
+/// Asks a running copy to quit, as a second copy of it would (see single_instance.rs).
+fn stop(name: &str, exe: &str) {
+    let object = |kind: &str| HSTRING::from(format!("Local\\{name}-{kind}-{exe}"));
     unsafe {
-        let Ok(running) =
-            OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\sayType-running-saytype.exe"))
-        else {
+        let Ok(running) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &object("running")) else {
             return;
         };
-        if let Ok(quit) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\sayType-quit-saytype.exe")) {
+        if let Ok(quit) = OpenEventW(EVENT_MODIFY_STATE, false, &object("quit")) {
             let _ = SetEvent(quit);
             let _ = CloseHandle(quit);
         }
         if WaitForSingleObject(running, 5000) == WAIT_TIMEOUT {
-            let _ = hidden("taskkill").args(["/f", "/im", APP_EXE]).status();
+            let _ = hidden("taskkill").args(["/f", "/im", exe]).status();
         } else {
             let _ = ReleaseMutex(running);
         }
@@ -70,19 +83,21 @@ pub fn installed_dir() -> Option<PathBuf> {
 pub fn starts_with_windows() -> bool {
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(RUN_KEY)
-        .is_ok_and(|key| key.get_value::<String, _>(APP_NAME).is_ok())
+        .is_ok_and(|key| key.get_value::<String, _>(APP_ID).is_ok())
 }
 
-/// The value must stay identical to `start_command` in saytype-core's autostart.rs:
+/// The value must stay identical to `start_command` in typeless-core's autostart.rs:
 /// the program shows any other value as "off".
 pub fn set_startup(dir: &Path, on: bool) -> io::Result<()> {
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey_with_flags(RUN_KEY, KEY_WRITE)?;
     // Both running would paste everything twice.
-    let _ = key.delete_value(OLD_NAME);
+    for (name, _) in OLD_NAMES {
+        let _ = key.delete_value(name);
+    }
     if on {
-        key.set_value(APP_NAME, &format!("\"{}\" --minimized", dir.join(APP_EXE).display()))
+        key.set_value(APP_ID, &format!("\"{}\" --minimized", dir.join(APP_EXE).display()))
     } else {
-        let _ = key.delete_value(APP_NAME);
+        let _ = key.delete_value(APP_ID);
         Ok(())
     }
 }
@@ -105,7 +120,7 @@ pub fn unregister() {
     let root = RegKey::predef(HKEY_CURRENT_USER);
     let _ = root.delete_subkey(UNINSTALL_KEY);
     if let Ok(key) = root.open_subkey_with_flags(RUN_KEY, KEY_WRITE) {
-        let _ = key.delete_value(APP_NAME);
+        let _ = key.delete_value(APP_ID);
     }
 }
 

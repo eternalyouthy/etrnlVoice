@@ -115,23 +115,31 @@ fn loopback_or_default(host: &str) -> IpAddr {
     host.parse().ok().filter(IpAddr::is_loopback).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
 }
 
-/// The program was called etrnlVoice before 1.1.1; its settings are taken over once.
+/// Settings saved under an earlier name of the program are taken over once. Only the animation
+/// starts from the default again, by the owner's choice.
 fn adopt_old_settings(old: &Path, new: &Path) {
-    if new.exists() || !old.is_file() {
+    if new.exists() {
         return;
     }
+    let Ok(raw) = fs::read_to_string(old) else { return };
+    let Ok(mut settings) = serde_json::from_str::<UserSettings>(&raw) else { return };
+    settings.overlay_style = OverlayStyle::default();
+    let Ok(json) = serde_json::to_string_pretty(&settings) else { return };
     if let Some(dir) = new.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    let _ = fs::copy(old, new);
+    let _ = fs::write(new, json);
 }
 
 fn default_settings_path() -> PathBuf {
     let base = env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let path = base.join("sayType").join("settings.json");
-    adopt_old_settings(&base.join("etrnlVoice").join("settings.json"), &path);
+    // "typeless" alone could be the folder of another dictation program with that name.
+    let path = base.join("typeless-voice").join("settings.json");
+    for old in ["sayType", "etrnlVoice"] {
+        adopt_old_settings(&base.join(old).join("settings.json"), &path);
+    }
     path
 }
 
@@ -145,16 +153,16 @@ impl RuntimeConfig {
             let _ = dotenvy::dotenv();
         }
 
-        let models_dir = resolve_path(&root, &env_str("SAYTYPE_MODELS_DIR", "./models"));
-        let asr_model_path = models_dir.join(env_str("SAYTYPE_ASR_MODEL", "en-ru-uk.tzf"));
-        let vad_model_path = models_dir.join(env_str("SAYTYPE_VAD_MODEL", "silero_vad.onnx"));
-        let lid_model_path = models_dir.join(env_str("SAYTYPE_LID_MODEL", "tinylid.bin"));
+        let models_dir = resolve_path(&root, &env_str("TYPELESS_MODELS_DIR", "./models"));
+        let asr_model_path = models_dir.join(env_str("TYPELESS_ASR_MODEL", "en-ru-uk.tzf"));
+        let vad_model_path = models_dir.join(env_str("TYPELESS_VAD_MODEL", "silero_vad.onnx"));
+        let lid_model_path = models_dir.join(env_str("TYPELESS_LID_MODEL", "tinylid.bin"));
         let cleanup_model_path =
-            models_dir.join(env_str("SAYTYPE_CLEANUP_MODEL", "cleanup-1-q8_0.gguf"));
+            models_dir.join(env_str("TYPELESS_CLEANUP_MODEL", "cleanup-1-q8_0.gguf"));
         let llama_bin_path =
-            resolve_path(&root, &env_str("SAYTYPE_LLAMA_BIN", "./bin/llama-server.exe"));
+            resolve_path(&root, &env_str("TYPELESS_LLAMA_BIN", "./bin/llama-server.exe"));
 
-        let gpu_layers = env_u32("SAYTYPE_LLAMA_GPU_LAYERS", 99);
+        let gpu_layers = env_u32("TYPELESS_LLAMA_GPU_LAYERS", 99);
         let cleanup_compute = if gpu_layers == 0 {
             CleanupCompute::Cpu
         } else {
@@ -163,12 +171,12 @@ impl RuntimeConfig {
 
         let default_settings = UserSettings {
             microphone: None,
-            language: LanguageSetting::from_env(&env_str("SAYTYPE_DEFAULT_LANG", "auto")),
-            cleanup_enabled: env_bool("SAYTYPE_CLEANUP_ENABLED", true),
+            language: LanguageSetting::from_env(&env_str("TYPELESS_DEFAULT_LANG", "auto")),
+            cleanup_enabled: env_bool("TYPELESS_CLEANUP_ENABLED", true),
             cleanup_compute,
             hotkey: Hotkey::default(),
-            hotkey_mode: HotkeyMode::from_env(&env_str("SAYTYPE_HOTKEY_MODE", "hold")),
-            overlay_position: OverlayPosition::from_env(&env_str("SAYTYPE_OVERLAY_POSITION", "bottom")),
+            hotkey_mode: HotkeyMode::from_env(&env_str("TYPELESS_HOTKEY_MODE", "hold")),
+            overlay_position: OverlayPosition::from_env(&env_str("TYPELESS_OVERLAY_POSITION", "bottom")),
             launch_on_startup: autostart::is_enabled(),
             accent_hue: DEFAULT_ACCENT_HUE,
             accent_hue2: DEFAULT_ACCENT_HUE2,
@@ -183,13 +191,13 @@ impl RuntimeConfig {
             lid_model_path,
             cleanup_model_path,
             llama_bin_path,
-            asr_threads: env_usize("SAYTYPE_ASR_THREADS", 8).clamp(1, 32),
+            asr_threads: env_usize("TYPELESS_ASR_THREADS", 8).clamp(1, 32),
             gpu_layers,
-            llama_ctx: env_u32("SAYTYPE_LLAMA_CTX", 4096).clamp(512, 4096),
-            cleanup_timeout_ms: env_u64("SAYTYPE_CLEANUP_TIMEOUT_MS", 3000),
-            llama_host: loopback_or_default(&env_str("SAYTYPE_LLAMA_HOST", "127.0.0.1")),
-            llama_port: env_u16("SAYTYPE_LLAMA_PORT", 0),
-            custom_words: env::var("SAYTYPE_CUSTOM_WORDS")
+            llama_ctx: env_u32("TYPELESS_LLAMA_CTX", 4096).clamp(512, 4096),
+            cleanup_timeout_ms: env_u64("TYPELESS_CLEANUP_TIMEOUT_MS", 3000),
+            llama_host: loopback_or_default(&env_str("TYPELESS_LLAMA_HOST", "127.0.0.1")),
+            llama_port: env_u16("TYPELESS_LLAMA_PORT", 0),
+            custom_words: env::var("TYPELESS_CUSTOM_WORDS")
                 .ok()
                 .map(|raw| {
                     raw.split(',')
@@ -235,5 +243,37 @@ impl RuntimeConfig {
 
     pub fn llama_present(&self) -> bool {
         self.llama_bin_path.is_file() && self.cleanup_model_path.is_file()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_are_taken_over_once_and_start_with_the_wave() {
+        let dir = env::temp_dir().join(format!("typeless-adopt-{}", std::process::id()));
+        let (old, new) = (dir.join("old.json"), dir.join("new").join("settings.json"));
+        fs::create_dir_all(&dir).unwrap();
+        let saved = |style: &str| {
+            format!(
+                r#"{{"microphone":null,"language":"ru","cleanup_enabled":true,"cleanup_compute":"gpu",
+                "hotkey_mode":"hold","overlay_position":"top","launch_on_startup":false,
+                "accent_hue":193,"accent_mode":"flow","overlay_style":"{style}"}}"#
+            )
+        };
+        let read = || serde_json::from_str::<UserSettings>(&fs::read_to_string(&new).unwrap()).unwrap();
+
+        fs::write(&old, saved("beam")).unwrap();
+        adopt_old_settings(&old, &new);
+        let s = read();
+        assert_eq!((s.overlay_style, s.accent_hue), (OverlayStyle::Wave, 193));
+        assert_eq!((s.accent_mode, s.language), (AccentMode::Flow, LanguageSetting::Ru));
+
+        // What is chosen in the program afterwards stays.
+        fs::write(&new, saved("bars")).unwrap();
+        adopt_old_settings(&old, &new);
+        assert_eq!(read().overlay_style, OverlayStyle::Bars);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

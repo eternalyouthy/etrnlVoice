@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type Place = { dir: string; free: number | null };
+export type Place = { dir: string; free: number | null; download: number };
 type Folder = { path: string; parent: string | null; folders: string[] };
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -15,7 +15,7 @@ let shown: Folder | null = null;
 let onPicked: (place: Place) => void = () => {};
 let explain: (problem: string) => string = String;
 
-const HINT = "A sayType folder is created inside.";
+const HINT = "A typeless-voice folder is created inside.";
 
 function join(folder: string, name: string): string {
   if (!folder) return name;

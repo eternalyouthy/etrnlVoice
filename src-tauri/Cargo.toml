@@ -1,16 +1,17 @@
 [package]
-name = "saytype"
+name = "typeless"
 version = "1.1.1"
 edition = "2024"
 license = "MIT"
 description = "Minimalist offline voice dictation for Windows"
 
 [lib]
-name = "saytype_lib"
+name = "typeless_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "saytype"
+# Not "typeless": another dictation program has that exe name.
+name = "typeless-voice"
 path = "src/main.rs"
 
 [features]
@@ -21,7 +22,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-saytype-core = { path = "../crates/saytype-core" }
+typeless-core = { path = "../crates/typeless-core" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

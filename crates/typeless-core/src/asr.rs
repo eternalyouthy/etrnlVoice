@@ -66,7 +66,7 @@ impl AsrWorker {
         let (tx, rx) = unbounded::<AsrCommand>();
 
         let handle = thread::Builder::new()
-            .name("saytype-asr".into())
+            .name("typeless-asr".into())
             .spawn(move || {
                 let load_res = (|| -> Result<(Recognizers, Option<tinyasr::lid::Model>), String> {
                     let models = Recognizers::load(&asr_path, &vad_path, threads)?;
@@ -97,7 +97,7 @@ impl AsrWorker {
                     }
                 }
             })
-            .expect("failed spawning saytype-asr thread");
+            .expect("failed spawning typeless-asr thread");
 
         Self {
             tx,

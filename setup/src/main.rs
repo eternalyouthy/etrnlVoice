@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! Setup and uninstaller in one exe: with program files appended it installs them, without it removes.
+//! Setup and uninstaller in one exe: with program files appended it installs them and downloads the
+//! models, without it removes.
 
+mod fetch;
 mod payload;
 mod system;
 
@@ -36,9 +38,11 @@ struct Setup {
     payload: Option<Payload>,
     dir: Mutex<PathBuf>,
     busy: AtomicBool,
+    /// The window was closed during the download.
+    cancelled: AtomicBool,
+    installed: AtomicBool,
     uninstalled: AtomicBool,
     web_data: PathBuf,
-    progress: Mutex<u64>,
 }
 
 #[derive(Serialize)]
@@ -51,16 +55,24 @@ struct Info {
     place: Place,
 }
 
-/// Where the program goes and how many bytes are free there.
+/// Where the program goes, how many bytes are free there and how many have to be downloaded.
 #[derive(Serialize)]
 struct Place {
     dir: String,
     free: Option<u64>,
+    download: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct Progress {
+    done: u64,
+    total: u64,
+    downloading: bool,
 }
 
 impl Place {
     fn of(dir: &Path) -> Self {
-        Self { dir: dir.display().to_string(), free: system::free_space(dir) }
+        Self { dir: dir.display().to_string(), free: system::free_space(dir), download: fetch::download_size(dir) }
     }
 }
 
@@ -76,7 +88,7 @@ fn info(setup: State<Setup>) -> Info {
         update,
         // An update keeps what the user has chosen in the program.
         startup: !update || system::starts_with_windows(),
-        size: setup.payload.as_ref().map_or(0, Payload::total_size),
+        size: setup.payload.as_ref().map_or(0, |p| p.total_size() + fetch::total_size()),
         place: Place::of(&setup.dir()),
     }
 }
@@ -115,13 +127,16 @@ fn set_dir(setup: State<Setup>, path: String) -> Result<Place, String> {
         return Err("bad-path".into());
     }
     // The program gets a folder of its own, not mixed with what is already in the picked one.
-    let own = picked.file_name().is_some_and(|n| n.eq_ignore_ascii_case(system::APP_NAME));
-    let dir = if own { picked } else { picked.join(system::APP_NAME) };
+    let own = picked.file_name().is_some_and(|n| n.eq_ignore_ascii_case(system::APP_ID));
+    let dir = if own { picked } else { picked.join(system::APP_ID) };
     if setup.payload.is_none() || setup.busy.load(Ordering::SeqCst) {
         return Err("Cannot change the folder now".into());
     }
     let place = Place::of(&dir);
-    *setup.dir.lock().unwrap() = dir;
+    let before = std::mem::replace(&mut *setup.dir.lock().unwrap(), dir);
+    if before != setup.dir() {
+        fetch::discard(&before);
+    }
     Ok(place)
 }
 
@@ -136,7 +151,7 @@ fn describe(e: io::Error) -> String {
 }
 
 /// llama-server lets go of its files a moment after the program has quit.
-fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 0..40 {
         match act() {
             Err(e) if matches!(e.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED)) => {
@@ -154,29 +169,42 @@ fn install(app: AppHandle, setup: State<Setup>, startup: bool) -> Result<(), Str
     if setup.busy.swap(true, Ordering::SeqCst) {
         return Err("Already installing".into());
     }
+    setup.cancelled.store(false, Ordering::SeqCst);
     let dir = setup.dir();
     let result = (|| {
-        let total = payload.total_size();
-        // An update writes over the old files, so it needs next to nothing.
-        if !dir.join(APP_EXE).exists() && system::free_space(&dir).is_some_and(|free| free < total) {
+        let missing = fetch::missing(&dir);
+        // An update writes over the old program files, so they need next to nothing.
+        let program = if dir.join(APP_EXE).exists() { 0 } else { payload.total_size() };
+        let needed = program + missing.iter().map(|m| m.size).sum::<u64>();
+        if system::free_space(&dir).is_some_and(|free| free < needed) {
             return Err("disk-full".into());
         }
+        let to_download: u64 = missing.iter().map(|m| m.download).sum();
+        let total = to_download + payload.total_size();
+        let report = |done: u64, downloading: bool| {
+            let _ = app.emit("progress", Progress { done, total: if downloading { to_download } else { total }, downloading });
+        };
+        // The running program is left alone until everything is here.
+        fetch::download(&missing, &dir, &setup.cancelled, |done| report(done, true))?;
         system::stop_app();
-        *setup.progress.lock().unwrap() = 0;
+        system::stop_old_apps();
+        let mut done = to_download;
+        report(done, false);
         unpack_all(payload, &dir, |n| {
-            let mut done = setup.progress.lock().unwrap();
-            let before = *done * 200 / total;
-            *done += n;
-            if *done * 200 / total != before {
-                let _ = app.emit("progress", *done as f64 / total as f64);
-            }
+            done += n;
+            report(done, false);
         })
         .map_err(describe)?;
+        fetch::put_in_place(&dir).map_err(describe)?;
         system::create_shortcuts(&dir)?;
-        system::register(&dir, &app.package_info().version.to_string(), total).map_err(describe)?;
+        system::register(&dir, &app.package_info().version.to_string(), payload.total_size() + fetch::total_size()).map_err(describe)?;
         system::set_startup(&dir, startup).map_err(describe)
     })();
+    setup.installed.store(result.is_ok(), Ordering::SeqCst);
     setup.busy.store(false, Ordering::SeqCst);
+    if result.as_ref().is_err_and(|e| e == fetch::CANCELLED) {
+        app.exit(0);
+    }
     result
 }
 
@@ -184,7 +212,7 @@ fn unpack_all(payload: &Payload, dir: &Path, mut wrote: impl FnMut(u64)) -> io::
     let mut exe = File::open(std::env::current_exe()?)?;
     fs::create_dir_all(dir)?;
     // Written first, so that even a half-finished install can be removed.
-    let paths: Vec<&str> = payload.files.iter().map(|f| f.path.as_str()).collect();
+    let paths: Vec<String> = payload.files.iter().map(|f| f.path.clone()).chain(fetch::all_paths()).collect();
     fs::write(dir.join(FILE_LIST), serde_json::to_vec(&paths)?)?;
 
     let mut uninstaller = patiently(|| File::create(dir.join(UNINSTALL_EXE)))?;
@@ -224,9 +252,9 @@ fn uninstall(setup: State<Setup>, delete_settings: bool) -> Result<(), String> {
         let _ = fs::remove_file(dir.join(FILE_LIST));
         system::remove_shortcuts();
         system::unregister();
-        let _ = fs::remove_dir_all(env_dir("LOCALAPPDATA").join("com.saytype.app"));
+        let _ = fs::remove_dir_all(env_dir("LOCALAPPDATA").join("com.typeless-voice.app"));
         if delete_settings {
-            let _ = fs::remove_dir_all(env_dir("APPDATA").join(system::APP_NAME));
+            let _ = fs::remove_dir_all(env_dir("APPDATA").join(system::APP_ID));
         }
         Ok(())
     })()
@@ -251,7 +279,8 @@ fn launch(app: AppHandle, setup: State<Setup>) -> Result<(), String> {
 fn open_link(link: &str) -> Result<(), String> {
     let url = match link {
         "author" => "https://github.com/eternalyouthy",
-        "repo" => "https://github.com/eternalyouthy/etrnlVoice",
+        "repo" => "https://github.com/eternalyouthy/typeless",
+        "releases" => "https://github.com/eternalyouthy/typeless/releases",
         _ => return Err(format!("Unknown link: {link}")),
     };
     std::process::Command::new("rundll32")
@@ -269,15 +298,15 @@ fn ensure_webview2() -> bool {
     let agreed = unsafe {
         MessageBoxW(
             None,
-            w!("sayType needs Microsoft Edge WebView2, a free Windows component.\nDownload and install it now?"),
-            w!("sayType"),
+            w!("typeless needs Microsoft Edge WebView2, a free Windows component.\nDownload and install it now?"),
+            w!("typeless"),
             MB_OKCANCEL | MB_ICONINFORMATION,
         )
     } == IDOK;
     if !agreed {
         return false;
     }
-    let file = std::env::temp_dir().join("sayType-WebView2Setup.exe");
+    let file = std::env::temp_dir().join("typeless-WebView2Setup.exe");
     let downloaded = system::hidden("curl.exe").args(["-fsSL", "-o"]).arg(&file).arg(WEBVIEW2_URL).status();
     if downloaded.is_ok_and(|s| s.success()) {
         let _ = std::process::Command::new(&file).args(["/silent", "/install"]).status();
@@ -289,7 +318,7 @@ fn ensure_webview2() -> bool {
             MessageBoxW(
                 None,
                 w!("WebView2 could not be installed. Check the internet connection and start the setup again."),
-                w!("sayType"),
+                w!("typeless"),
                 MB_ICONINFORMATION,
             );
         }
@@ -300,28 +329,29 @@ fn ensure_webview2() -> bool {
 fn main() {
     let exe = std::env::current_exe().expect("own path");
     let payload = File::open(&exe).and_then(|mut f| Payload::read(&mut f)).unwrap_or_else(|e| {
-        let text = windows::core::HSTRING::from(format!("sayType: {e}\nPlease download it again."));
-        unsafe { MessageBoxW(None, &text, w!("sayType"), MB_ICONINFORMATION) };
+        let text = windows::core::HSTRING::from(format!("typeless: {e}\nPlease download it again."));
+        unsafe { MessageBoxW(None, &text, w!("typeless"), MB_ICONINFORMATION) };
         std::process::exit(1);
     });
     let own_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let dir = match payload {
         Some(_) => system::installed_dir()
-            .unwrap_or_else(|| env_dir("LOCALAPPDATA").join("Programs").join(system::APP_NAME)),
+            .unwrap_or_else(|| env_dir("LOCALAPPDATA").join("Programs").join(system::APP_ID)),
         None => own_dir,
     };
     if !ensure_webview2() {
         return;
     }
 
-    let web_data = std::env::temp_dir().join(format!("saytype-setup-{}", std::process::id()));
+    let web_data = std::env::temp_dir().join(format!("typeless-setup-{}", std::process::id()));
     let setup = Setup {
         payload,
         dir: Mutex::new(dir),
         busy: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+        installed: AtomicBool::new(false),
         uninstalled: AtomicBool::new(false),
         web_data: web_data.clone(),
-        progress: Mutex::new(0),
     };
 
     tauri::Builder::default()
@@ -329,7 +359,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![info, list_folder, set_dir, install, uninstall, launch, open_link])
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("setup.html".into()))
-                .title("sayType")
+                .title("typeless")
                 .decorations(false)
                 .resizable(false)
                 .maximizable(false)
@@ -352,6 +382,8 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window.state::<Setup>().busy.load(Ordering::SeqCst)
             {
+                // A download stops and then ends the setup; copying files takes a moment and is finished.
+                window.state::<Setup>().cancelled.store(true, Ordering::SeqCst);
                 api.prevent_close();
             }
         })
@@ -360,6 +392,9 @@ fn main() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 let setup = app.state::<Setup>();
+                if setup.payload.is_some() && !setup.installed.load(Ordering::SeqCst) {
+                    fetch::discard(&setup.dir());
+                }
                 let gone = setup.uninstalled.load(Ordering::SeqCst).then(|| setup.dir());
                 system::clean_up_after_exit(&setup.web_data, gone.as_deref());
             }

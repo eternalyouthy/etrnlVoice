@@ -341,7 +341,7 @@ impl HotkeyListener {
         let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(), String>>(1);
 
         let handle = thread::Builder::new()
-            .name("saytype-hotkey".into())
+            .name("typeless-hotkey".into())
             .spawn(move || unsafe {
                 tid_clone.store(GetCurrentThreadId(), Ordering::Release);
                 let hmod = GetModuleHandleW(None).ok().map(Into::into);
