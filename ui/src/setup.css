@@ -1,19 +1,11 @@
 /* Setup window; everything else comes from styles.css */
-.setup-brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.setup-brand > * {
-  pointer-events: none;
-}
-
 .setup-main {
   position: relative;
   z-index: 1;
   flex: 1;
-  padding: 26px 28px 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 28px 0;
 }
 
 .setup-title {
@@ -32,6 +24,41 @@
   font-size: 15px;
   line-height: 22px;
   color: var(--text-muted);
+}
+
+/* Install folder and the room it takes */
+.setup-place {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: auto 0;
+  padding: 14px 14px 14px 18px;
+  border-radius: 14px;
+  background: var(--card-bg);
+  box-shadow: var(--ctrl-shadow);
+}
+
+.setup-place-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.setup-place-dir {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setup-place-size {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.setup-place .ctrl-btn {
+  flex-shrink: 0;
 }
 
 .setup-footer {
@@ -80,11 +107,114 @@
   transform: scale(0.98);
 }
 
-.setup-go:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 3px;
-}
-
 #app [hidden] {
   display: none;
+}
+
+/* Folder choice */
+.folder {
+  width: 500px;
+}
+
+.folder-card {
+  padding: 20px 20px 18px;
+}
+
+.folder-title {
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+}
+
+.folder-bar {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.folder-path {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  outline: 0;
+  background: var(--track);
+  color: var(--text);
+  font: 500 13px "Onest", system-ui, sans-serif;
+}
+
+.folder-list {
+  height: 150px;
+  margin-top: 10px;
+  overflow-y: auto;
+}
+
+.folder-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.folder-list::-webkit-scrollbar-thumb {
+  background: var(--scrollbar);
+  border-radius: 99px;
+}
+
+.folder-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font: 500 13px "Onest", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.folder-item::before {
+  content: "";
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--logo);
+}
+
+.folder-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-item:hover,
+.folder-item:focus-visible {
+  background: var(--hover-bg);
+}
+
+.folder-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.folder-note {
+  flex: 1;
+  font-size: 13px;
+  line-height: 17px;
+  color: var(--text-muted);
+}
+
+.folder-ok {
+  height: 36px;
+  min-width: 96px;
+  margin: 0;
+  padding: 0 20px;
+  border-radius: 10px;
+  font-size: 13px;
 }

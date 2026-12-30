@@ -13,24 +13,26 @@
       <canvas id="aurora" class="aurora" aria-hidden="true"></canvas>
 
       <header class="titlebar" data-tauri-drag-region>
-        <div class="setup-brand" data-tauri-drag-region>
+        <button id="btn-about" class="brand" type="button" title="About sayType" aria-haspopup="dialog">
           <svg class="brand-mark" viewBox="0 0 100 100" aria-hidden="true">
-            <path
-              d="M14 12C22 12 26 15 26 22C26 15 30 12 38 12M26 22V78M14 88C22 88 26 85 26 78C26 85 30 88 38 88"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="11"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-            <g fill="currentColor">
-              <rect x="40.5" y="25" width="11" height="50" rx="5.5" />
-              <rect x="60.5" y="35" width="11" height="30" rx="5.5" />
-              <rect x="80.5" y="43" width="11" height="14" rx="5.5" />
+            <g id="ev-mark">
+              <path
+                d="M14 12C22 12 26 15 26 22C26 15 30 12 38 12M26 22V78M14 88C22 88 26 85 26 78C26 85 30 88 38 88"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="11"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <g fill="currentColor">
+                <rect x="40.5" y="25" width="11" height="50" rx="5.5" />
+                <rect x="60.5" y="35" width="11" height="30" rx="5.5" />
+                <rect x="80.5" y="43" width="11" height="14" rx="5.5" />
+              </g>
             </g>
           </svg>
           <span class="brand-name">sayType</span>
-        </div>
+        </button>
         <button id="btn-close" class="win-btn win-btn-close" type="button">
           <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
             <path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
@@ -41,6 +43,13 @@
       <main class="setup-main" aria-live="polite">
         <h1 id="title" class="setup-title"></h1>
         <p id="sub" class="setup-sub"></p>
+        <div id="place" class="setup-place">
+          <div class="setup-place-text">
+            <span id="place-dir" class="setup-place-dir"></span>
+            <span id="place-size" class="setup-place-size"></span>
+          </div>
+          <button id="btn-dir" class="ctrl-btn" type="button">Change folder</button>
+        </div>
       </main>
 
       <footer class="setup-footer">
@@ -54,6 +63,36 @@
         <button id="btn-go" class="setup-go" type="button"></button>
       </footer>
     </div>
+
+    <!-- Choice of the install folder -->
+    <dialog id="folder" class="about folder" aria-labelledby="folder-title">
+      <div class="folder-card">
+        <h2 id="folder-title" class="folder-title">Install to</h2>
+        <div class="folder-bar">
+          <button id="folder-up" class="icon-btn" type="button" title="Up" aria-label="Up">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+          <input id="folder-path" class="folder-path" type="text" spellcheck="false" aria-label="Folder" />
+        </div>
+        <div id="folder-list" class="folder-list"></div>
+        <div class="folder-actions">
+          <span id="folder-note" class="folder-note"></span>
+          <button id="folder-cancel" class="text-btn" type="button">Cancel</button>
+          <button id="folder-ok" class="setup-go folder-ok" type="button">Select</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- include about.html -->
+
     <script type="module" src="/src/setup.ts"></script>
   </body>
 </html>

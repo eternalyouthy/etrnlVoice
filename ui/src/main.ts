@@ -1,7 +1,7 @@
-import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { wireAbout } from "./about";
 import { Aurora } from "./aurora";
 
 type AppState = "idle" | "recording" | "recognizing" | "cleaning" | "inserting";
@@ -120,7 +120,7 @@ const hotkeyHint = el<HTMLSpanElement>("hotkey-hint");
 const btnMicTest = el<HTMLButtonElement>("btn-mic-test");
 const viewToggle = el<HTMLDivElement>("view-toggle");
 const btnCopy = el<HTMLButtonElement>("btn-copy");
-const about = el<HTMLDialogElement>("about");
+const about = wireAbout();
 
 function isAudioActive(snap: AppSnapshot | null): boolean {
   if (!snap) return false;
@@ -620,20 +620,6 @@ async function init() {
   wireSeg<AccentMode>(segAccent, (val) => patchSettings({ accent_mode: val }));
   wireSeg<OverlayStyle>(segStyle, (val) => patchSettings({ overlay_style: val }));
 
-  el("btn-about").addEventListener("click", () => about.showModal());
-  el("btn-about-close").addEventListener("click", () => about.close());
-  // The card fills the dialog, so only a press on the backdrop hits the dialog element itself.
-  about.addEventListener("pointerdown", (ev) => {
-    if (ev.target === about) about.close();
-  });
-  about.querySelectorAll<HTMLButtonElement>("[data-link]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      invoke("open_link", { link: btn.dataset.link }).catch(console.error);
-    });
-  });
-  getVersion()
-    .then((v) => (el("about-version").textContent = `Version ${v}`))
-    .catch(console.error);
 
   btnMicTest.addEventListener("click", async () => {
     if (!currentSnapshot) return;

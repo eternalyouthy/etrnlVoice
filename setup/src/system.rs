@@ -1,11 +1,15 @@
 //! What the setup changes in Windows besides the program files.
 
 use std::io;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, GetDiskFreeSpaceExW, GetLogicalDrives,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     IPersistFile,
@@ -120,6 +124,29 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
         CoTaskMemFree(Some(raw.0 as *const _));
         path
     }
+}
+
+/// Free bytes on the disk of `dir`, which may not exist yet.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    let there = dir.ancestors().find(|p| p.is_dir())?;
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(there), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
+pub fn disks() -> Vec<String> {
+    let mask = unsafe { GetLogicalDrives() };
+    ('A'..='Z').enumerate().filter(|(i, _)| mask >> i & 1 == 1).map(|(_, c)| format!("{c}:\\")).collect()
+}
+
+/// Names of the folders a person would expect to see: no hidden and system ones.
+pub fn folders_in(dir: &Path) -> io::Result<Vec<String>> {
+    let skipped = (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM).0;
+    Ok(std::fs::read_dir(dir)?
+        .flatten()
+        .filter(|item| item.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & skipped == 0))
+        .map(|item| item.file_name().to_string_lossy().into_owned())
+        .collect())
 }
 
 pub fn create_shortcuts(dir: &Path) -> Result<(), String> {

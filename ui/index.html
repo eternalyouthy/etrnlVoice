@@ -243,39 +243,7 @@
       </footer>
     </div>
 
-    <!-- About: a click anywhere outside the card closes it -->
-    <dialog id="about" class="about" aria-labelledby="about-name">
-      <div class="about-card">
-        <div class="about-head">
-          <span class="about-icon">
-            <svg viewBox="0 0 100 100" aria-hidden="true">
-              <use href="#ev-mark" />
-            </svg>
-          </span>
-          <div>
-            <h1 id="about-name" class="about-name">sayType</h1>
-            <p id="about-version" class="about-version"></p>
-          </div>
-        </div>
-
-        <dl class="about-facts">
-          <dt>Author</dt>
-          <dd><button class="link" type="button" data-link="author">eternalyouthy</button></dd>
-          <dt>Built by</dt>
-          <dd>Claude &amp; Gemini</dd>
-        </dl>
-
-        <p class="about-text">
-          Your speech is recognized on this computer and never leaves it. sayType does not
-          update itself: new versions are published in the repository.
-        </p>
-
-        <div class="about-actions">
-          <button class="link" type="button" data-link="repo">GitHub repository</button>
-          <button id="btn-about-close" class="ctrl-btn" type="button" autofocus>Close</button>
-        </div>
-      </div>
-    </dialog>
+    <!-- include about.html -->
 
     <script type="module" src="/src/main.ts"></script>
   </body>

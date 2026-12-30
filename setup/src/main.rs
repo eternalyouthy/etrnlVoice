@@ -20,14 +20,21 @@ use windows::Win32::UI::WindowsAndMessaging::{IDOK, MB_ICONINFORMATION, MB_OKCAN
 use windows::core::w;
 
 const FILE_LIST: &str = "installed-files.json";
+const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_SHARING_VIOLATION: i32 = 32;
 const ERROR_DISK_FULL: i32 = 112;
 /// Microsoft's permanent link to the small WebView2 installer.
 const WEBVIEW2_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
+impl Setup {
+    fn dir(&self) -> PathBuf {
+        self.dir.lock().unwrap().clone()
+    }
+}
+
 struct Setup {
     payload: Option<Payload>,
-    dir: PathBuf,
+    dir: Mutex<PathBuf>,
     busy: AtomicBool,
     uninstalled: AtomicBool,
     web_data: PathBuf,
@@ -41,6 +48,20 @@ struct Info {
     update: bool,
     startup: bool,
     size: u64,
+    place: Place,
+}
+
+/// Where the program goes and how many bytes are free there.
+#[derive(Serialize)]
+struct Place {
+    dir: String,
+    free: Option<u64>,
+}
+
+impl Place {
+    fn of(dir: &Path) -> Self {
+        Self { dir: dir.display().to_string(), free: system::free_space(dir) }
+    }
 }
 
 fn env_dir(name: &str) -> PathBuf {
@@ -56,7 +77,52 @@ fn info(setup: State<Setup>) -> Info {
         // An update keeps what the user has chosen in the program.
         startup: !update || system::starts_with_windows(),
         size: setup.payload.as_ref().map_or(0, Payload::total_size),
+        place: Place::of(&setup.dir()),
     }
+}
+
+/// A folder and the folders in it, for the folder screen. An empty path stands for the list of disks.
+#[derive(Serialize)]
+struct Folder {
+    path: String,
+    parent: Option<String>,
+    folders: Vec<String>,
+}
+
+#[tauri::command(async)]
+fn list_folder(path: String) -> Result<Folder, String> {
+    if path.is_empty() {
+        return Ok(Folder { path, parent: None, folders: system::disks() });
+    }
+    // A folder that does not exist yet shows the closest one that does.
+    let dir = absolute(&path)?.ancestors().find(|p| p.is_dir()).ok_or("bad-path")?.to_path_buf();
+    let mut folders = system::folders_in(&dir).map_err(describe)?;
+    folders.sort_by_key(|name| name.to_lowercase());
+    let parent = dir.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    Ok(Folder { path: dir.display().to_string(), parent: Some(parent), folders })
+}
+
+fn absolute(path: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(path.trim());
+    let plain = path.components().all(|c| !matches!(c, std::path::Component::ParentDir));
+    if path.is_absolute() && plain { Ok(path) } else { Err("bad-path".into()) }
+}
+
+#[tauri::command(async)]
+fn set_dir(setup: State<Setup>, path: String) -> Result<Place, String> {
+    let picked = absolute(&path)?;
+    if !picked.ancestors().any(Path::is_dir) {
+        return Err("bad-path".into());
+    }
+    // The program gets a folder of its own, not mixed with what is already in the picked one.
+    let own = picked.file_name().is_some_and(|n| n.eq_ignore_ascii_case(system::APP_NAME));
+    let dir = if own { picked } else { picked.join(system::APP_NAME) };
+    if setup.payload.is_none() || setup.busy.load(Ordering::SeqCst) {
+        return Err("Cannot change the folder now".into());
+    }
+    let place = Place::of(&dir);
+    *setup.dir.lock().unwrap() = dir;
+    Ok(place)
 }
 
 /// Codes the page has a text for; anything else is shown as it is.
@@ -64,6 +130,7 @@ fn describe(e: io::Error) -> String {
     match e.raw_os_error() {
         Some(ERROR_DISK_FULL) => "disk-full".into(),
         Some(ERROR_SHARING_VIOLATION) => "in-use".into(),
+        Some(ERROR_ACCESS_DENIED) => "no-access".into(),
         _ => e.to_string(),
     }
 }
@@ -72,7 +139,7 @@ fn describe(e: io::Error) -> String {
 fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 0..40 {
         match act() {
-            Err(e) if matches!(e.raw_os_error(), Some(ERROR_SHARING_VIOLATION | 5)) => {
+            Err(e) if matches!(e.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED)) => {
                 std::thread::sleep(Duration::from_millis(100));
             }
             done => return done,
@@ -87,11 +154,16 @@ fn install(app: AppHandle, setup: State<Setup>, startup: bool) -> Result<(), Str
     if setup.busy.swap(true, Ordering::SeqCst) {
         return Err("Already installing".into());
     }
+    let dir = setup.dir();
     let result = (|| {
-        system::stop_app();
         let total = payload.total_size();
+        // An update writes over the old files, so it needs next to nothing.
+        if !dir.join(APP_EXE).exists() && system::free_space(&dir).is_some_and(|free| free < total) {
+            return Err("disk-full".into());
+        }
+        system::stop_app();
         *setup.progress.lock().unwrap() = 0;
-        unpack_all(payload, &setup.dir, |n| {
+        unpack_all(payload, &dir, |n| {
             let mut done = setup.progress.lock().unwrap();
             let before = *done * 200 / total;
             *done += n;
@@ -100,9 +172,9 @@ fn install(app: AppHandle, setup: State<Setup>, startup: bool) -> Result<(), Str
             }
         })
         .map_err(describe)?;
-        system::create_shortcuts(&setup.dir)?;
-        system::register(&setup.dir, &app.package_info().version.to_string(), total).map_err(describe)?;
-        system::set_startup(&setup.dir, startup).map_err(describe)
+        system::create_shortcuts(&dir)?;
+        system::register(&dir, &app.package_info().version.to_string(), total).map_err(describe)?;
+        system::set_startup(&dir, startup).map_err(describe)
     })();
     setup.busy.store(false, Ordering::SeqCst);
     result
@@ -134,21 +206,22 @@ fn uninstall(setup: State<Setup>, delete_settings: bool) -> Result<(), String> {
     if setup.payload.is_some() || setup.busy.swap(true, Ordering::SeqCst) {
         return Err("Cannot uninstall now".into());
     }
+    let dir = setup.dir();
     let result = (|| {
         system::stop_app();
-        let list = fs::read(setup.dir.join(FILE_LIST))?;
+        let list = fs::read(dir.join(FILE_LIST))?;
         let paths: Vec<String> = serde_json::from_slice(&list)?;
         for path in &paths {
-            match patiently(|| fs::remove_file(setup.dir.join(path))) {
+            match patiently(|| fs::remove_file(dir.join(path))) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
             }
         }
         // Only empty folders go: files the user has put there stay.
         for folder in ["bin", "models", "licenses"] {
-            let _ = fs::remove_dir(setup.dir.join(folder));
+            let _ = fs::remove_dir(dir.join(folder));
         }
-        let _ = fs::remove_file(setup.dir.join(FILE_LIST));
+        let _ = fs::remove_file(dir.join(FILE_LIST));
         system::remove_shortcuts();
         system::unregister();
         let _ = fs::remove_dir_all(env_dir("LOCALAPPDATA").join("com.saytype.app"));
@@ -165,12 +238,27 @@ fn uninstall(setup: State<Setup>, delete_settings: bool) -> Result<(), String> {
 
 #[tauri::command]
 fn launch(app: AppHandle, setup: State<Setup>) -> Result<(), String> {
-    std::process::Command::new(setup.dir.join(APP_EXE))
-        .current_dir(&setup.dir)
+    std::process::Command::new(setup.dir().join(APP_EXE))
+        .current_dir(setup.dir())
         .spawn()
         .map_err(describe)?;
     app.exit(0);
     Ok(())
+}
+
+/// Opens one of the About links in the default browser. The page picks a name, never a URL.
+#[tauri::command]
+fn open_link(link: &str) -> Result<(), String> {
+    let url = match link {
+        "author" => "https://github.com/eternalyouthy",
+        "repo" => "https://github.com/eternalyouthy/etrnlVoice",
+        _ => return Err(format!("Unknown link: {link}")),
+    };
+    std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(describe)
 }
 
 /// Windows 11 has WebView2; an old Windows 10 may not, and both setup and program need it.
@@ -229,7 +317,7 @@ fn main() {
     let web_data = std::env::temp_dir().join(format!("saytype-setup-{}", std::process::id()));
     let setup = Setup {
         payload,
-        dir,
+        dir: Mutex::new(dir),
         busy: AtomicBool::new(false),
         uninstalled: AtomicBool::new(false),
         web_data: web_data.clone(),
@@ -238,7 +326,7 @@ fn main() {
 
     tauri::Builder::default()
         .manage(setup)
-        .invoke_handler(tauri::generate_handler![info, install, uninstall, launch])
+        .invoke_handler(tauri::generate_handler![info, list_folder, set_dir, install, uninstall, launch, open_link])
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("setup.html".into()))
                 .title("sayType")
@@ -247,6 +335,8 @@ fn main() {
                 .maximizable(false)
                 .inner_size(620.0, 400.0)
                 .data_directory(web_data)
+                // Always the dark look of the program, also in a light Windows
+                .theme(Some(tauri::Theme::Dark))
                 .background_color(Color(10, 10, 10, 255))
                 .center()
                 // Shown by the page once it is drawn, so nothing flashes
@@ -270,8 +360,8 @@ fn main() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 let setup = app.state::<Setup>();
-                let gone = setup.uninstalled.load(Ordering::SeqCst).then_some(setup.dir.as_path());
-                system::clean_up_after_exit(&setup.web_data, gone);
+                let gone = setup.uninstalled.load(Ordering::SeqCst).then(|| setup.dir());
+                system::clean_up_after_exit(&setup.web_data, gone.as_deref());
             }
         });
 }
