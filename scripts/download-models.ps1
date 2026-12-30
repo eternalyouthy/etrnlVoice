@@ -142,7 +142,7 @@ if (-not $Force -and (Test-Path -LiteralPath $LlamaServerExe)) {
     Expand-Archive -LiteralPath $LlamaArchive.Target -DestinationPath $ExtractDir -Force
 
     Get-ChildItem -Path $ExtractDir -Recurse -File | Where-Object {
-        $_.Extension -in @(".exe", ".dll")
+        $_.Name -eq "llama-server.exe" -or $_.Extension -eq ".dll"
     } | ForEach-Object {
         Move-Item -LiteralPath $_.FullName -Destination (Join-Path $BinDir $_.Name) -Force
     }
