@@ -565,7 +565,7 @@ fn should_replace_fabric(prev_lower: Option<&str>) -> bool {
 /// Restores high-confidence English terms, phrases, brands, and acronyms inside
 /// Russian or Ukrainian dictations without touching Russian homographs or inflected words.
 pub fn restore_english(text: &str, language: &str) -> String {
-    if text.trim().is_empty() || language.eq_ignore_ascii_case("en") {
+    if text.trim().is_empty() || !matches!(language, "ru" | "uk") {
         return text.to_string();
     }
 

@@ -49,11 +49,16 @@ impl CleanupClient {
             };
         }
 
-        if language.eq_ignore_ascii_case("uk") {
+        let unsupported = match language {
+            "uk" => Some("Ukrainian"),
+            "pl" => Some("Polish"),
+            _ => None,
+        };
+        if let Some(name) = unsupported {
             return CleanupOutcome {
                 text: trimmed.to_string(),
                 applied: false,
-                note: Some("Cleanup is not supported for Ukrainian".to_string()),
+                note: Some(format!("Cleanup is not supported for {name}")),
                 elapsed_ms: 0,
             };
         }
@@ -184,7 +189,8 @@ fn is_negation(w: &str) -> bool {
     matches!(
         w,
         "не" | "ни" | "нет" | "not" | "no" | "never" | "none" | "don't" | "doesn't" | "didn't"
-            | "can't" | "won't"
+            | "can't" | "won't" | "nicht" | "kein" | "keine" | "keinen" | "nie" | "pas" | "jamais"
+            | "nunca"
     )
 }
 
@@ -439,5 +445,7 @@ mod tests {
             res.note.as_deref(),
             Some("Cleanup is not supported for Ukrainian")
         );
+        let res = client.clean("Cześć, co słychać?", "pl", None);
+        assert_eq!(res.note.as_deref(), Some("Cleanup is not supported for Polish"));
     }
 }

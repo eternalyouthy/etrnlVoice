@@ -1,24 +1,39 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use etrnl_core::EtrnlEngine;
 use etrnl_core::insert::copy_to_clipboard_excluded;
+use etrnl_core::is_windows_light_theme;
+use etrnl_core::single_instance;
 use etrnl_core::state::{AppSnapshot, LanguageSetting, UserSettings};
 use serde::Serialize;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::window::Color;
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, DeviceEventFilter, Emitter, LogicalSize, Manager, RunEvent, State, Theme, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
 };
 
+const TRAY_ID: &str = "main-tray";
 const WINDOW_LABEL: &str = "main";
 const DEFAULT_W: f64 = 780.0;
 const DEFAULT_H: f64 = 410.0;
 const MIN_W: f64 = 700.0;
 const MIN_H: f64 = 370.0;
-const MAX_W: f64 = 1180.0;
+const MAX_W: f64 = 1040.0;
 const MAX_H: f64 = 490.0;
+
+/// Language, tray menu id, tray menu label.
+const LANGUAGES: [(LanguageSetting, &str, &str); 7] = [
+    (LanguageSetting::Auto, "lang_auto", "Auto"),
+    (LanguageSetting::Ru, "lang_ru", "Russian (RU)"),
+    (LanguageSetting::En, "lang_en", "English (EN)"),
+    (LanguageSetting::De, "lang_de", "German (DE)"),
+    (LanguageSetting::Fr, "lang_fr", "French (FR)"),
+    (LanguageSetting::Es, "lang_es", "Spanish (ES)"),
+    (LanguageSetting::Pl, "lang_pl", "Polish (PL · raw)"),
+];
 
 struct AppCtx {
     engine: Arc<EtrnlEngine>,
@@ -42,6 +57,11 @@ fn update_settings(ctx: State<'_, AppCtx>, settings: UserSettings) -> Result<App
 }
 
 #[tauri::command]
+fn choose_hotkey(ctx: State<'_, AppCtx>, active: bool) {
+    ctx.engine.choose_hotkey(active);
+}
+
+#[tauri::command]
 fn refresh_microphones(ctx: State<'_, AppCtx>) -> AppSnapshot {
     ctx.engine.refresh_microphones()
 }
@@ -56,6 +76,29 @@ fn copy_text(text: String) -> bool {
     copy_to_clipboard_excluded(&text)
 }
 
+/// Opens one of the About links in the default browser. The page picks a name, never a URL.
+#[tauri::command]
+fn open_link(link: &str) -> Result<(), String> {
+    let url = match link {
+        "author" => "https://github.com/eternalyouthy",
+        "repo" => "https://github.com/eternalyouthy/etrnlVoice",
+        _ => return Err(format!("Unknown link: {link}")),
+    };
+    std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed opening {url}: {e}"))
+}
+
+fn theme_bg_color(light: bool) -> Color {
+    if light {
+        Color(255, 255, 255, 255)
+    } else {
+        Color(10, 10, 10, 255)
+    }
+}
+
 fn open_or_focus_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
         let _ = win.unminimize();
@@ -68,9 +111,11 @@ fn open_or_focus_window(app: &AppHandle) {
         .title("etrnlVoice")
         .decorations(false)
         .resizable(true)
+        .maximizable(false)
         .inner_size(DEFAULT_W, DEFAULT_H)
         .min_inner_size(MIN_W, MIN_H)
         .max_inner_size(MAX_W, MAX_H)
+        .background_color(theme_bg_color(is_windows_light_theme()))
         .center()
         .visible(true);
 
@@ -78,17 +123,28 @@ fn open_or_focus_window(app: &AppHandle) {
         let _ = win.set_size(LogicalSize::new(DEFAULT_W, DEFAULT_H));
         let _ = win.set_focus();
 
-        // Destroy the WebView window on close so background RAM drops to 0 MB.
+        // Destroy the WebView window on close so background RAM drops to 0 MB,
+        // and sync the native background color when Windows switches theme live.
         let win_clone = win.clone();
         let engine = Arc::clone(&app.state::<AppCtx>().engine);
-        win.on_window_event(move |event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        win.on_window_event(move |event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = engine.set_mic_test(false);
+                engine.choose_hotkey(false);
                 let _ = win_clone.destroy();
             }
+            WindowEvent::ThemeChanged(theme) => {
+                let is_light = matches!(theme, Theme::Light);
+                let _ = win_clone.set_background_color(Some(theme_bg_color(is_light)));
+            }
+            _ => {}
         });
     }
+}
+
+fn tray_tooltip(hotkey_keys: &[String]) -> String {
+    format!("etrnlVoice — {} to dictate", hotkey_keys.join(" + "))
 }
 
 fn build_tray(
@@ -97,10 +153,7 @@ fn build_tray(
     quitting: &Arc<AtomicBool>,
 ) -> tauri::Result<(
     CheckMenuItem<tauri::Wry>,
-    CheckMenuItem<tauri::Wry>,
-    CheckMenuItem<tauri::Wry>,
-    CheckMenuItem<tauri::Wry>,
-    CheckMenuItem<tauri::Wry>,
+    Vec<CheckMenuItem<tauri::Wry>>,
 )> {
     let snap = engine.snapshot();
     let open_item = MenuItem::with_id(app, "open", "Open etrnlVoice", true, None::<&str>)?;
@@ -113,44 +166,16 @@ fn build_tray(
         None::<&str>,
     )?;
 
-    let lang_auto = CheckMenuItem::with_id(
-        app,
-        "lang_auto",
-        "Auto",
-        true,
-        snap.settings.language == LanguageSetting::Auto,
-        None::<&str>,
-    )?;
-    let lang_ru = CheckMenuItem::with_id(
-        app,
-        "lang_ru",
-        "Russian (RU)",
-        true,
-        snap.settings.language == LanguageSetting::Ru,
-        None::<&str>,
-    )?;
-    let lang_en = CheckMenuItem::with_id(
-        app,
-        "lang_en",
-        "English (EN)",
-        true,
-        snap.settings.language == LanguageSetting::En,
-        None::<&str>,
-    )?;
-    let lang_uk = CheckMenuItem::with_id(
-        app,
-        "lang_uk",
-        "Ukrainian (UK · raw)",
-        true,
-        snap.settings.language == LanguageSetting::Uk,
-        None::<&str>,
-    )?;
-    let lang_menu = Submenu::with_items(
-        app,
-        "Language",
-        true,
-        &[&lang_auto, &lang_ru, &lang_en, &lang_uk],
-    )?;
+    let lang_items = LANGUAGES
+        .iter()
+        .map(|&(lang, id, label)| {
+            let checked = snap.settings.language == lang;
+            CheckMenuItem::with_id(app, id, label, true, checked, None::<&str>)
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let lang_refs: Vec<&dyn IsMenuItem<tauri::Wry>> =
+        lang_items.iter().map(|i| i as &dyn IsMenuItem<tauri::Wry>).collect();
+    let lang_menu = Submenu::with_items(app, "Language", true, &lang_refs)?;
 
     let quit_item = MenuItem::with_id(app, "quit", "Quit etrnlVoice", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
@@ -168,9 +193,9 @@ fn build_tray(
     let eng_menu = Arc::clone(engine);
     let quit_flag = Arc::clone(quitting);
 
-    TrayIconBuilder::with_id("main-tray")
+    TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
-        .tooltip("etrnlVoice — Ctrl + Space to dictate")
+        .tooltip(tray_tooltip(&snap.hotkey_keys))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -179,16 +204,16 @@ fn build_tray(
                 let enabled = eng_menu.snapshot().settings.cleanup_enabled;
                 eng_menu.set_cleanup_enabled(!enabled);
             }
-            "lang_auto" => eng_menu.set_language(LanguageSetting::Auto),
-            "lang_ru" => eng_menu.set_language(LanguageSetting::Ru),
-            "lang_en" => eng_menu.set_language(LanguageSetting::En),
-            "lang_uk" => eng_menu.set_language(LanguageSetting::Uk),
             "quit" => {
                 quit_flag.store(true, Ordering::SeqCst);
                 eng_menu.shutdown();
                 app.exit(0);
             }
-            _ => {}
+            id => {
+                if let Some((lang, ..)) = LANGUAGES.iter().find(|l| l.1 == id) {
+                    eng_menu.set_language(*lang);
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -202,11 +227,12 @@ fn build_tray(
         })
         .build(app)?;
 
-    Ok((cleanup_item, lang_auto, lang_ru, lang_en, lang_uk))
+    Ok((cleanup_item, lang_items))
 }
 
 pub fn run() {
     let start_minimized = std::env::args().any(|a| a == "--minimized");
+    let instance = single_instance::take_over();
     let engine = match EtrnlEngine::start() {
         Ok(e) => e,
         Err(err) => {
@@ -221,26 +247,49 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        // tao subscribes to raw keyboard input while its window is focused, and Windows then
+        // stops calling this process's WH_KEYBOARD_LL hook: Ctrl+Space died in our own window.
+        .device_event_filter(DeviceEventFilter::Always)
         .manage(ctx)
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             update_settings,
             refresh_microphones,
             set_mic_test,
-            copy_text
+            copy_text,
+            open_link,
+            choose_hotkey
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let (cleanup_item, lang_auto, lang_ru, lang_en, lang_uk) =
+            let (cleanup_item, lang_items) =
                 build_tray(&handle, &engine, &quitting)?;
 
+            if let Some(instance) = instance {
+                let (app, engine, quitting) =
+                    (handle.clone(), Arc::clone(&engine), Arc::clone(&quitting));
+                instance.on_replaced(move || {
+                    quitting.store(true, Ordering::SeqCst);
+                    engine.shutdown();
+                    app.exit(0);
+                });
+            }
+
             let h_snap = handle.clone();
+            let shown_hotkey = Mutex::new(engine.snapshot().hotkey_keys);
             engine.set_snapshot_listener(Arc::new(move |snap| {
                 let _ = cleanup_item.set_checked(snap.settings.cleanup_enabled);
-                let _ = lang_auto.set_checked(snap.settings.language == LanguageSetting::Auto);
-                let _ = lang_ru.set_checked(snap.settings.language == LanguageSetting::Ru);
-                let _ = lang_en.set_checked(snap.settings.language == LanguageSetting::En);
-                let _ = lang_uk.set_checked(snap.settings.language == LanguageSetting::Uk);
+                for (item, (lang, ..)) in lang_items.iter().zip(LANGUAGES) {
+                    let _ = item.set_checked(snap.settings.language == lang);
+                }
+                if let Ok(mut shown) = shown_hotkey.lock()
+                    && *shown != snap.hotkey_keys
+                {
+                    *shown = snap.hotkey_keys.clone();
+                    if let Some(tray) = h_snap.tray_by_id(TRAY_ID) {
+                        let _ = tray.set_tooltip(Some(tray_tooltip(&shown)));
+                    }
+                }
                 if h_snap.get_webview_window(WINDOW_LABEL).is_some() {
                     let _ = h_snap.emit("engine-snapshot", &snap);
                 }

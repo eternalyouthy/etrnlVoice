@@ -7,6 +7,7 @@ pub mod english_terms;
 pub mod hotkey;
 pub mod insert;
 pub mod overlay;
+pub mod single_instance;
 pub mod state;
 pub mod supervisor;
 
@@ -21,17 +22,66 @@ use crate::asr::AsrWorker;
 use crate::audio::{ActiveCapture, LEVEL_BANDS, SharedLevels, list_input_devices};
 use crate::cleanup::CleanupClient;
 use crate::config::RuntimeConfig;
-use crate::hotkey::{HotkeyEvent, HotkeyListener};
+use crate::hotkey::{Hotkey, HotkeyEvent, HotkeyListener};
 use crate::insert::{capture_foreground_target, insert_text};
-use crate::overlay::{OverlayController, OverlayMode};
+use crate::overlay::{Accent, OverlayController, OverlayMode};
 use crate::state::{
-    AppSnapshot, AppState, CleanupCompute, CleanupServerStatus, DictationRecord, HotkeyMode,
+    AppSnapshot, AppState, CleanupCompute, CleanupServerStatus, DictationRecord, HotkeyChoice, HotkeyMode,
     LanguageSetting, OverlayPosition, UserSettings,
 };
 use crate::supervisor::LlamaSupervisor;
 
 pub type SnapshotListener = Arc<dyn Fn(AppSnapshot) + Send + Sync>;
 pub type LevelsListener = Arc<dyn Fn([f32; LEVEL_BANDS], f32) + Send + Sync>;
+
+/// Returns `true` when Windows Apps theme is set to Light (`AppsUseLightTheme == 1`).
+/// Falls back to `false` (dark) if the registry key cannot be read.
+pub fn is_windows_light_theme() -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    let key_w: Vec<u16> = OsStr::new("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let val_w: Vec<u16> = OsStr::new("AppsUseLightTheme")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let mut data: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut val_type = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(val_w.as_ptr()),
+            None,
+            Some(&mut val_type),
+            Some(&mut data as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        ok && data == 1
+    }
+}
 
 struct MutableState {
     state: AppState,
@@ -40,6 +90,7 @@ struct MutableState {
     mic_test_active: bool,
     notice: Option<String>,
     settings: UserSettings,
+    hotkey_choice: Option<Hotkey>,
     microphones: Vec<String>,
     default_microphone: Option<String>,
     last_dictation: Option<DictationRecord>,
@@ -76,6 +127,7 @@ impl EtrnlEngine {
             levels.clone(),
             settings.overlay_position,
         )?);
+        overlay.set_accent(Accent::from(&settings));
 
         let snapshot_cb: Arc<Mutex<Option<SnapshotListener>>> = Arc::new(Mutex::new(None));
         let levels_cb: Arc<Mutex<Option<LevelsListener>>> = Arc::new(Mutex::new(None));
@@ -95,6 +147,7 @@ impl EtrnlEngine {
                 Some("Models not found. Run scripts/download-models.ps1".to_string())
             },
             settings: settings.clone(),
+            hotkey_choice: None,
             microphones: mics,
             default_microphone: default_mic,
             last_dictation: None,
@@ -163,9 +216,9 @@ impl EtrnlEngine {
                 .apply(true, settings.cleanup_compute);
         }
 
-        // Global Ctrl+Space keyboard hook thread.
+        // Global keyboard hook thread.
         let (hk_tx, hk_rx) = unbounded::<HotkeyEvent>();
-        let listener = HotkeyListener::start(hk_tx, settings.hotkey_mode)?;
+        let listener = HotkeyListener::start(hk_tx, settings.hotkey_mode, settings.hotkey)?;
         if let Ok(mut hk) = engine.hotkey.lock() {
             *hk = Some(listener);
         }
@@ -179,6 +232,17 @@ impl EtrnlEngine {
                         HotkeyEvent::Start => eng_ev.handle_start(),
                         HotkeyEvent::Stop => eng_ev.handle_stop(),
                         HotkeyEvent::Cancel => eng_ev.handle_cancel(),
+                        HotkeyEvent::Choosing(keys) => eng_ev.show_hotkey_choice(Some(keys)),
+                        HotkeyEvent::Chosen(keys) => {
+                            eng_ev.show_hotkey_choice(Some(keys));
+                            let mut s = eng_ev.snapshot().settings;
+                            s.hotkey = keys;
+                            if let Err(e) = eng_ev.update_settings(s) {
+                                eprintln!("Failed saving hotkey: {e}");
+                            }
+                            eng_ev.show_hotkey_choice(None);
+                        }
+                        HotkeyEvent::ChoiceCancelled => eng_ev.show_hotkey_choice(None),
                     }
                 }
             })
@@ -216,6 +280,25 @@ impl EtrnlEngine {
             self.models_found,
             self.llama_found,
         );
+    }
+
+    fn show_hotkey_choice(&self, keys: Option<Hotkey>) {
+        if let Ok(mut g) = self.mutable.lock() {
+            g.hotkey_choice = keys;
+        }
+        self.notify_snapshot();
+    }
+
+    /// While active, the keys the user presses become the new hotkey instead of being typed.
+    pub fn choose_hotkey(&self, active: bool) {
+        let busy = self.mutable.lock().map(|g| g.state == AppState::Recording).unwrap_or(true);
+        let active = active && !busy;
+        if let Ok(hk) = self.hotkey.lock() {
+            if let Some(ref l) = *hk {
+                l.set_choosing(active);
+            }
+        }
+        self.show_hotkey_choice(active.then_some(Hotkey { mods: 0, key: 0 }));
     }
 
     fn set_state(&self, state: AppState) {
@@ -314,10 +397,18 @@ impl EtrnlEngine {
             next.launch_on_startup = autostart::is_enabled();
         }
 
-        if next.hotkey_mode != prev.hotkey_mode {
+        // Off is easy to forget after dictating in a language that did not need it.
+        if next.language != prev.language {
+            next.cleanup_enabled = true;
+        }
+
+        if !next.hotkey.is_valid() {
+            next.hotkey = prev.hotkey;
+        }
+        if (next.hotkey_mode, next.hotkey) != (prev.hotkey_mode, prev.hotkey) {
             if let Ok(hk) = self.hotkey.lock() {
                 if let Some(ref l) = *hk {
-                    l.set_mode(next.hotkey_mode);
+                    l.configure(next.hotkey_mode, next.hotkey);
                 }
             }
         }
@@ -325,6 +416,9 @@ impl EtrnlEngine {
         if next.overlay_position != prev.overlay_position {
             self.overlay.set_position(next.overlay_position);
         }
+        next.accent_hue %= 360;
+        next.accent_hue2 %= 360;
+        self.overlay.set_accent(Accent::from(&next));
 
         let restart_llama = next.cleanup_enabled != prev.cleanup_enabled
             || next.cleanup_compute != prev.cleanup_compute;
@@ -553,7 +647,7 @@ impl EtrnlEngine {
         // Restore high-confidence English terms inside RU/UK speech before and after LLM cleanup.
         let pre_restored = english_terms::restore_english(&asr_res.text, &asr_res.language);
 
-        // Cleanup step (skipped if disabled or Ukrainian).
+        // Cleanup step (skipped if disabled, Ukrainian or Polish).
         let (final_text, cleaned_text, cleanup_applied, cleanup_note, cleanup_ms) =
             if settings.cleanup_enabled {
                 self.set_state(AppState::Cleaning);
@@ -586,6 +680,11 @@ impl EtrnlEngine {
         if let Some(msg) = outcome.notice() {
             self.overlay
                 .set_mode(OverlayMode::Notice(msg.to_string()));
+        } else if matches!(
+            outcome,
+            crate::insert::InsertOutcome::Pasted | crate::insert::InsertOutcome::TypedUnicode
+        ) {
+            self.overlay.set_mode(OverlayMode::Done);
         } else {
             self.overlay.set_mode(OverlayMode::Hidden);
         }
@@ -648,6 +747,11 @@ fn build_snapshot(
         mic_test_active: g.mic_test_active,
         notice: g.notice.clone(),
         settings: g.settings.clone(),
+        hotkey_keys: g.settings.hotkey.labels(),
+        hotkey_choice: g.hotkey_choice.map(|h| HotkeyChoice {
+            keys: h.labels(),
+            refused: h.key != 0 && !h.is_valid(),
+        }),
         microphones: g.microphones.clone(),
         default_microphone: g.default_microphone.clone(),
         last_dictation: g.last_dictation.clone(),

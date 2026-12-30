@@ -3,188 +3,290 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
     <title>etrnlVoice</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <div id="app">
-      <!-- Custom frameless titlebar -->
+      <!-- Voice-reactive bottom glow layer (behind all content) -->
+      <div id="glow-layer" class="glow-layer" aria-hidden="true">
+        <div class="glow-blob glow-left"></div>
+        <div class="glow-blob glow-center"></div>
+        <div class="glow-blob glow-right"></div>
+      </div>
+
+      <!-- Custom frameless title bar (52px) -->
       <header class="titlebar" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region>
-          <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 20 20" fill="none">
-              <rect x="3" y="8" width="2" height="4" rx="1" fill="currentColor" opacity="0.65" />
-              <rect x="6.5" y="5" width="2" height="10" rx="1" fill="currentColor" opacity="0.88" />
-              <rect x="10" y="3" width="2" height="14" rx="1" fill="currentColor" />
-              <rect x="13.5" y="6" width="2" height="8" rx="1" fill="currentColor" opacity="0.85" />
-              <rect x="17" y="8.5" width="2" height="3" rx="1" fill="currentColor" opacity="0.55" />
+        <div class="titlebar-left" data-tauri-drag-region>
+          <button
+            id="btn-about"
+            class="brand"
+            type="button"
+            title="About etrnlVoice"
+            aria-haspopup="dialog"
+          >
+            <svg
+              class="brand-mark"
+              viewBox="2 19 96 61"
+              fill="none"
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient
+                  id="ev-logo-grad"
+                  x1="0"
+                  y1="20"
+                  x2="0"
+                  y2="80"
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop offset="0%" class="logo-stop-top" />
+                  <stop offset="100%" class="logo-stop-bottom" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M12.5 53 C27 53 41 48 41 37 C41 29 35 25 28 25 C16 25 9 36 9 49 C9 64 17 74 28 74 C43 74 44 36 54 36 C62 36 62 74 71 74 C80 74 84 48 91 27"
+                fill="none"
+                stroke="url(#ev-logo-grad)"
+                stroke-width="11"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
             </svg>
-          </span>
-          <span class="brand-name">etrnlVoice</span>
-          <span id="status-pill" class="status-pill is-loading">
-            <span class="status-dot"></span>
-            <span id="status-text">Loading</span>
-          </span>
+            <span class="brand-name">etrnlVoice</span>
+          </button>
+          <span id="status-text" class="status-text" data-tauri-drag-region>Loading</span>
         </div>
 
         <div class="titlebar-right">
-          <span id="compute-chip" class="compute-chip" title="Cleanup runtime">
-            <span class="chip-dot"></span>
-            <span id="compute-chip-text">GPU · Vulkan</span>
-          </span>
-          <button id="btn-minimize" class="win-btn" type="button" title="Minimize" aria-label="Minimize">
-            <svg viewBox="0 0 12 12" fill="none">
-              <path d="M2.5 6h7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+          <button
+            id="btn-view-toggle"
+            class="title-action"
+            type="button"
+            aria-pressed="false"
+          >
+            Settings
+          </button>
+          <button
+            id="btn-minimize"
+            class="win-btn"
+            type="button"
+            title="Minimize"
+            aria-label="Minimize window"
+          >
+            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M1.5 6h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
             </svg>
           </button>
-          <button id="btn-close" class="win-btn win-btn-close" type="button" title="Hide to tray" aria-label="Hide to tray">
-            <svg viewBox="0 0 12 12" fill="none">
-              <path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+          <button
+            id="btn-close"
+            class="win-btn win-btn-close"
+            type="button"
+            title="Hide to tray"
+            aria-label="Hide to tray"
+          >
+            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
             </svg>
           </button>
         </div>
       </header>
 
-      <!-- Horizontal 2-column workspace -->
-      <main class="workspace">
-        <!-- Left column: Hotkey + Mic check + Last dictation -->
-        <section class="col col-left">
-          <div class="card hero-card">
-            <div class="hero-top">
-              <div class="hotkey-group">
-                <div class="keycaps" aria-label="Ctrl plus Space">
-                  <kbd>Ctrl</kbd>
-                  <span class="key-plus">+</span>
-                  <kbd>Space</kbd>
-                </div>
-                <span id="hotkey-hint" class="hero-hint">Hold while speaking · Esc cancels</span>
-              </div>
-              <button id="btn-mic-test" class="ghost-btn" type="button">
-                <span class="mic-btn-dot"></span>
-                <span id="mic-test-label">Test mic</span>
-              </button>
-            </div>
-
-            <div class="meter-wrap">
-              <div id="meter-bars" class="meter-bars" aria-hidden="true"></div>
-            </div>
+      <!-- Main view: hero last dictation + metadata -->
+      <main id="view-main" class="view view-main">
+        <div class="hero-scroll">
+          <div id="transcript-body" class="transcript-body is-empty">
+            Hold Ctrl + Space anywhere to dictate…
           </div>
-
-          <div class="card transcript-card">
-            <div class="card-head">
-              <div class="card-title-row">
-                <span class="card-label">Last Dictation</span>
-                <span id="lang-badge" class="micro-badge hidden">RU</span>
-              </div>
-              <div class="transcript-actions">
-                <div id="view-toggle" class="mini-seg hidden" role="group" aria-label="Transcript view">
-                  <button type="button" data-view="cleaned" class="active">Cleaned</button>
-                  <button type="button" data-view="raw">Raw</button>
-                </div>
-                <button id="btn-copy" class="copy-btn" type="button" disabled title="Copy last dictation">
-                  <svg viewBox="0 0 16 16" fill="none">
-                    <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.6" stroke="currentColor" stroke-width="1.3" />
-                    <path d="M10.5 5.5V4.4A1.4 1.4 0 0 0 9.1 3H4.4A1.4 1.4 0 0 0 3 4.4v4.7a1.4 1.4 0 0 0 1.4 1.4h1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-                  </svg>
-                  <span id="copy-label">Copy</span>
-                </button>
-              </div>
-            </div>
-
-            <div id="transcript-body" class="transcript-body is-empty">
-              Hold Ctrl + Space anywhere to dictate…
-            </div>
-
-            <div id="transcript-note" class="transcript-note hidden"></div>
-
-            <div class="transcript-foot">
-              <span class="privacy-tag">100% offline · RAM only</span>
-              <span id="timing-tag" class="timing-tag"></span>
-            </div>
-          </div>
-        </section>
-
-        <!-- Right column: Compact horizontal settings -->
-        <section class="col col-right">
-          <div class="card settings-card">
-            <div class="setting-row">
-              <span class="setting-name">Microphone</span>
-              <div class="mic-select-wrap">
-                <select id="select-mic" class="select-control" aria-label="Microphone"></select>
-                <button id="btn-refresh-mics" class="icon-btn" type="button" title="Refresh microphones" aria-label="Refresh microphones">
-                  <svg viewBox="0 0 16 16" fill="none">
-                    <path d="M13 8a5 5 0 1 1-1.35-3.42M13 3.5v3h-3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            <div class="setting-row setting-row-lang">
-              <div class="setting-label-stack">
-                <span class="setting-name">Language</span>
-                <span id="uk-note" class="inline-note hidden">Cleanup is not supported for Ukrainian</span>
-              </div>
-              <div id="seg-lang" class="seg" role="group" aria-label="Language">
-                <button type="button" data-val="auto">Auto</button>
-                <button type="button" data-val="ru">RU</button>
-                <button type="button" data-val="en">EN</button>
-                <button type="button" data-val="uk">UK</button>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-label-stack">
-                <span class="setting-name">Speech Cleanup</span>
-                <span id="cleanup-sub" class="setting-sub">Spokenly · Local LLM</span>
-              </div>
-              <div class="cleanup-controls">
-                <div id="seg-compute" class="seg seg-compact" role="group" aria-label="Cleanup compute">
-                  <button type="button" data-val="gpu">GPU</button>
-                  <button type="button" data-val="cpu">CPU</button>
-                </div>
-                <label class="switch" aria-label="Enable speech cleanup">
-                  <input id="toggle-cleanup" type="checkbox" />
-                  <span class="switch-track"></span>
-                </label>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-label-stack">
-                <span class="setting-name">Hotkey Mode</span>
-                <span class="setting-sub">Global Ctrl + Space</span>
-              </div>
-              <div id="seg-hotkey" class="seg" role="group" aria-label="Hotkey mode">
-                <button type="button" data-val="hold">Hold</button>
-                <button type="button" data-val="toggle">Toggle</button>
-              </div>
-            </div>
-
-            <div class="setting-row">
-              <div class="setting-label-stack">
-                <span class="setting-name">Dictation Pill</span>
-                <span class="setting-sub">Floating waveform position</span>
-              </div>
-              <div id="seg-pill" class="seg" role="group" aria-label="Pill position">
-                <button type="button" data-val="bottom">Bottom</button>
-                <button type="button" data-val="top">Top</button>
-              </div>
-            </div>
-
-            <div class="setting-row setting-row-last">
-              <div class="setting-label-stack">
-                <span class="setting-name">Launch on Startup</span>
-                <span class="setting-sub">Starts minimized in tray</span>
-              </div>
-              <label class="switch" aria-label="Launch on startup">
-                <input id="toggle-startup" type="checkbox" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-          </div>
-        </section>
+        </div>
+        <div id="transcript-meta" class="transcript-meta hidden"></div>
+        <div id="transcript-note" class="transcript-note hidden"></div>
       </main>
+
+      <!-- Settings slide in from the right over part of the window -->
+      <section id="settings" class="settings" aria-label="Settings" inert>
+        <div class="setting-row">
+          <label class="setting-label" for="select-mic">Microphone</label>
+          <div class="mic-controls">
+            <div class="select-wrap">
+              <select id="select-mic" class="select-control" aria-label="Microphone"></select>
+            </div>
+            <button
+              id="btn-refresh-mics"
+              class="icon-btn"
+              type="button"
+              title="Refresh microphones"
+              aria-label="Refresh microphones"
+            >
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M13 8a5 5 0 1 1-1.35-3.42M13 3.5v3h-3"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-label">Color</span>
+          <div class="color-controls">
+            <div class="hue-strips">
+              <input
+                id="accent-hue"
+                class="hue-strip"
+                type="range"
+                min="0"
+                max="359"
+                aria-label="Accent color"
+              />
+              <input
+                id="accent-hue2"
+                class="hue-strip"
+                type="range"
+                min="0"
+                max="359"
+                aria-label="Second accent color"
+              />
+            </div>
+            <div id="seg-accent" class="seg" role="group" aria-label="Color mode">
+              <button type="button" data-val="solid" aria-pressed="false">Solid</button>
+              <button type="button" data-val="gradient" aria-pressed="false">Gradient</button>
+              <button type="button" data-val="flow" aria-pressed="false">Flow</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-label">Language</span>
+          <div id="seg-lang" class="seg" role="group" aria-label="Language">
+            <button type="button" data-val="auto" aria-pressed="false">Auto</button>
+            <button type="button" data-val="ru" aria-pressed="false">RU</button>
+            <button type="button" data-val="en" aria-pressed="false">EN</button>
+            <button type="button" data-val="de" aria-pressed="false">DE</button>
+            <button type="button" data-val="fr" aria-pressed="false">FR</button>
+            <button type="button" data-val="es" aria-pressed="false">ES</button>
+            <button type="button" data-val="pl" aria-pressed="false">PL</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label-stack">
+            <span class="setting-label">Speech cleanup</span>
+            <span id="cleanup-sub" class="setting-sub hidden"></span>
+          </div>
+          <div class="cleanup-controls">
+            <div id="seg-compute" class="seg" role="group" aria-label="Cleanup compute">
+              <button type="button" data-val="gpu" aria-pressed="false">GPU</button>
+              <button type="button" data-val="cpu" aria-pressed="false">CPU</button>
+            </div>
+            <label class="switch">
+              <input id="toggle-cleanup" type="checkbox" aria-label="Enable speech cleanup" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-label">Hotkey</span>
+          <div class="hotkey-controls">
+            <button id="btn-hotkey-reset" class="text-btn" type="button">Reset</button>
+            <button id="btn-hotkey" class="ctrl-btn" type="button">Change hotkey</button>
+            <div id="seg-hotkey" class="seg" role="group" aria-label="Hotkey mode">
+              <button type="button" data-val="hold" aria-pressed="false">Hold</button>
+              <button type="button" data-val="toggle" aria-pressed="false">Toggle</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-label">Dictation pill</span>
+          <div id="seg-pill" class="seg" role="group" aria-label="Dictation pill position">
+            <button type="button" data-val="bottom" aria-pressed="false">Bottom</button>
+            <button type="button" data-val="top" aria-pressed="false">Top</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-label">Launch on startup</span>
+          <label class="switch">
+            <input id="toggle-startup" type="checkbox" aria-label="Launch on startup" />
+            <span class="switch-track"></span>
+          </label>
+        </div>
+      
+        <!-- Covers the panel while a new hotkey is being pressed -->
+        <div id="hotkey-choice" class="hotkey-choice" role="status">
+          <span class="hotkey-choice-title">Press your new hotkey</span>
+          <div id="hotkey-choice-keys" class="hotkey-choice-keys"></div>
+          <span id="hotkey-choice-hint" class="hotkey-choice-hint"></span>
+        </div>
+      </section>
+
+      <!-- Shared bottom row (72px) -->
+      <footer class="bottom-row">
+        <div class="bottom-left">
+          <div id="keycaps" class="keycaps" aria-label="Global hotkey"></div>
+          <span id="hotkey-hint" class="hotkey-hint">Hold while speaking · Esc cancels</span>
+          <div id="bottom-waveform" class="bottom-waveform hidden" aria-hidden="true"></div>
+        </div>
+
+        <div class="bottom-right">
+          <button id="btn-mic-test" class="text-btn" type="button" aria-pressed="false">
+            Test mic
+          </button>
+          <div id="view-toggle" class="seg hidden" role="group" aria-label="Transcript view">
+            <button type="button" data-view="cleaned" aria-pressed="true">Cleaned</button>
+            <button type="button" data-view="raw" aria-pressed="false">Raw</button>
+          </div>
+          <button id="btn-copy" class="ctrl-btn" type="button" disabled>Copy</button>
+        </div>
+      </footer>
     </div>
+
+    <!-- About: a click anywhere outside the card closes it -->
+    <dialog id="about" class="about" aria-labelledby="about-name">
+      <div class="about-card">
+        <div class="about-head">
+          <span class="about-icon">
+            <svg viewBox="2 19 96 61" fill="none" aria-hidden="true">
+              <path
+                d="M12.5 53 C27 53 41 48 41 37 C41 29 35 25 28 25 C16 25 9 36 9 49 C9 64 17 74 28 74 C43 74 44 36 54 36 C62 36 62 74 71 74 C80 74 84 48 91 27"
+                stroke="url(#ev-logo-grad)"
+                stroke-width="11"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </span>
+          <div>
+            <h1 id="about-name" class="about-name">etrnlVoice</h1>
+            <p id="about-version" class="about-version"></p>
+          </div>
+        </div>
+
+        <dl class="about-facts">
+          <dt>Author</dt>
+          <dd><button class="link" type="button" data-link="author">eternalyouthy</button></dd>
+          <dt>Built by</dt>
+          <dd>Claude &amp; Gemini</dd>
+        </dl>
+
+        <p class="about-text">
+          Your speech is recognized on this computer and never leaves it. etrnlVoice does not
+          update itself: new versions are published in the repository.
+        </p>
+
+        <div class="about-actions">
+          <button class="link" type="button" data-link="repo">GitHub repository</button>
+          <button id="btn-about-close" class="ctrl-btn" type="button" autofocus>Close</button>
+        </div>
+      </div>
+    </dialog>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

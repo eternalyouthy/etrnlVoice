@@ -38,6 +38,8 @@ pub enum InsertOutcome {
     CopiedFocusChanged,
     CopiedAdminWindow,
     TypedUnicode,
+    /// Dictated into etrnlVoice's own window, which already shows the transcript.
+    ShownInApp,
     Empty,
 }
 
@@ -319,6 +321,14 @@ fn send_unicode_fallback(text: &str) {
     }
 }
 
+fn is_own_window(hwnd: HWND) -> bool {
+    let mut pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid != 0 && pid == std::process::id()
+}
+
 pub fn insert_text(target_hwnd_raw: isize, text: &str) -> (InsertOutcome, u64) {
     let t0 = Instant::now();
     if text.is_empty() {
@@ -333,6 +343,10 @@ pub fn insert_text(target_hwnd_raw: isize, text: &str) -> (InsertOutcome, u64) {
             InsertOutcome::CopiedFocusChanged,
             t0.elapsed().as_millis() as u64,
         );
+    }
+
+    if !fg.0.is_null() && is_own_window(fg) {
+        return (InsertOutcome::ShownInApp, t0.elapsed().as_millis() as u64);
     }
 
     if !fg.0.is_null() && is_window_elevated(fg) {

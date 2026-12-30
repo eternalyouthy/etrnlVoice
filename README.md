@@ -1,23 +1,23 @@
 # etrnlVoice
 
-Minimalist, fully offline voice dictation for Windows. Hold `Ctrl + Space`, speak, release — clean text is pasted directly where your cursor is.
+Minimalist, fully offline voice dictation for Windows. Hold `Ctrl + Space` (or your own hotkey), speak, release — clean text is pasted directly where your cursor is.
 
 ## Features
 
-- **Global hotkey (`Ctrl + Space`)** with `Hold` (default) or `Toggle` mode (`Esc` cancels). Suppresses `Space` during the chord so IDE autocomplete and IME shortcuts do not misfire.
-- **Native floating dictation pill** (Win32 + `tiny-skia`) styled after Wispr Flow: live 9-band voice waveform, zero focus theft (`WS_EX_NOACTIVATE`), DPI-aware multi-monitor placement, and 0% CPU usage when idle.
-- **Compact horizontal UI** (lazy Tauri v2 + WebView2): stays landscape, opens only when launched or clicked from the tray, and destroys its WebView2 window on close so background UI memory drops to 0 MB.
-- **Fast local speech recognition** via vendored [tinyasr](https://github.com/dkaraush/tinyasr) (`en-ru-uk` quantized INT4 model + Silero VAD + `tinylid` auto language detection). Supports English, Russian, and Ukrainian, with streaming decode and active-window context biasing.
+- **Global hotkey (`Ctrl + Space`)** with `Hold` (default) or `Toggle` mode (`Esc` cancels). Change it in Settings by pressing the keys you want. The keys of the hotkey are hidden from other apps, so IDE autocomplete and IME shortcuts do not misfire.
+- **Native floating dictation pill** (Win32 + `tiny-skia`, "String" variant): three overlapping voice-reactive wave strings with a subtle bottom glow and fixed-width timer while listening, a calm gliding pulse while processing, a compact `Inserted` confirmation pill, zero focus theft (`WS_EX_NOACTIVATE`), DPI-aware multi-monitor placement, and 0% CPU usage when idle.
+- **Minimal dual-theme UI** (lazy Tauri v2 + WebView2): neutral dark/light palette that follows Windows live via `prefers-color-scheme`, bundled offline `Onest` + `Comfortaa` fonts, a hero transcript view with voice-reactive bottom glow and 24-bar live waveform, settings that slide in over the right side, a custom accent color, a two-color gradient or a gradient that flows between the two (on the pill too), and WebView2 destruction on close so background UI memory drops to 0 MB.
+- **Fast local speech recognition** via vendored [tinyasr](https://github.com/dkaraush/tinyasr) (quantized INT4 models + Silero VAD + `tinylid` auto language detection). Dictation in Russian, English, German, French, Spanish and Polish with streaming decode and active-window context biasing; `Auto` picks the language again from the whole phrase when you stop, preferring Russian and English unless the speech is unmistakably in another language. Models beyond English/Russian load when their language is first spoken.
 - **Local speech cleanup** via [Spokenly Cleanup 1](https://huggingface.co/spokenly/cleanup-1-gguf) (`llama-server` Vulkan build) with **GPU (default) / CPU** toggle and strict safety checks:
   - Falls back to the raw transcript on timeout, crash, truncation, aggressive deletion, dropped numbers/links/negations, or unexpected expansion.
   - Never censors profanity.
-  - Automatically skipped for Ukrainian (`Cleanup is not supported for Ukrainian`).
+  - Automatically skipped for Polish and Ukrainian, which the cleanup model does not support.
   - Not launched at all when cleanup is turned off.
 - **Privacy by design:** audio and dictated text are never written to disk or logged. Clipboard writes exclude Windows clipboard history and restore the previous clipboard after paste.
 
 ## Quick Start
 
-### 1. Download models and runtime (~710 MB)
+### 1. Download models and runtime (~810 MB)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\download-models.ps1 -Scope all
@@ -56,14 +56,14 @@ Use `--minimized` to start directly in the system tray with zero WebView2 memory
 - `crates/etrnl-core` — core Rust engine (hotkey hook, lock-free audio capture, streaming TinyASR, `llama-server` supervisor with Win32 Job Object, cleanup safety gate, clipboard paste, native Win32/`tiny-skia` overlay)
 - `crates/asr-cli` — standalone CLI for WAV transcription, thread benchmarking, and live microphone testing
 - `src-tauri` — Tauri v2 desktop wrapper, system tray, and lazy window lifecycle
-- `ui` — compact horizontal dark minimalist interface (Vite + TypeScript + CSS)
+- `ui` — minimal dual-theme interface (Vite + TypeScript + plain CSS, bundled offline fonts)
 - `vendor/tinyasr` — vendored source of `tinyasr` (commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`)
 - `scripts/download-models.ps1` — downloads and verifies models and `llama-server`
 
 ## Known Limitations
 
 - Windows prevents non-elevated apps from sending `Ctrl + V` into windows running as Administrator. In that case, etrnlVoice copies the text to the clipboard and shows `Copied (admin window)` on the pill.
-- Spokenly Cleanup 1 does not support Ukrainian; Ukrainian dictation works in raw mode.
+- Spokenly Cleanup 1 does not support Polish or Ukrainian: that text stays raw. German, French and Spanish are supported, with lower quality than English.
 
 ## License
 

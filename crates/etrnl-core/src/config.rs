@@ -3,7 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::autostart;
-use crate::state::{CleanupCompute, HotkeyMode, LanguageSetting, OverlayPosition, UserSettings};
+use crate::hotkey::Hotkey;
+use crate::state::{
+    AccentMode, CleanupCompute, DEFAULT_ACCENT_HUE, DEFAULT_ACCENT_HUE2, HotkeyMode,
+    LanguageSetting, OverlayPosition, UserSettings,
+};
 
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
@@ -143,9 +147,13 @@ impl RuntimeConfig {
             language: LanguageSetting::from_env(&env_str("ETRNL_DEFAULT_LANG", "auto")),
             cleanup_enabled: env_bool("ETRNL_CLEANUP_ENABLED", true),
             cleanup_compute,
+            hotkey: Hotkey::default(),
             hotkey_mode: HotkeyMode::from_env(&env_str("ETRNL_HOTKEY_MODE", "hold")),
             overlay_position: OverlayPosition::from_env(&env_str("ETRNL_OVERLAY_POSITION", "bottom")),
             launch_on_startup: autostart::is_enabled(),
+            accent_hue: DEFAULT_ACCENT_HUE,
+            accent_hue2: DEFAULT_ACCENT_HUE2,
+            accent_mode: AccentMode::Solid,
         };
 
         Self {
@@ -188,6 +196,9 @@ impl RuntimeConfig {
             .and_then(|raw| serde_json::from_str::<UserSettings>(&raw).ok())
             .unwrap_or_else(|| self.default_settings.clone());
         settings.launch_on_startup = autostart::is_enabled();
+        if !settings.hotkey.is_valid() {
+            settings.hotkey = Hotkey::default();
+        }
         settings
     }
 

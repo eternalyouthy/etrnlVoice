@@ -38,6 +38,21 @@ $TinyAsrModels = @(
         Target = Join-Path $ModelsDir "en-ru-uk.tzf"
     },
     @{
+        Name   = "fr-de.tzf.gz"
+        Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/fr-de.tzf.gz"
+        Target = Join-Path $ModelsDir "fr-de.tzf"
+    },
+    @{
+        Name   = "en-es-it-pt.tzf.gz"
+        Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/en-es-it-pt.tzf.gz"
+        Target = Join-Path $ModelsDir "en-es-it-pt.tzf"
+    },
+    @{
+        Name   = "pl-cs-sk.tzf.gz"
+        Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/pl-cs-sk.tzf.gz"
+        Target = Join-Path $ModelsDir "pl-cs-sk.tzf"
+    },
+    @{
         Name   = "silero_vad.onnx.gz"
         Url    = "https://raw.githubusercontent.com/dkaraush/tinyasr/$TinyAsrCommit/models/silero_vad.onnx.gz"
         Target = Join-Path $ModelsDir "silero_vad.onnx"

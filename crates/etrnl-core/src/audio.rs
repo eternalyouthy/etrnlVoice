@@ -119,10 +119,16 @@ pub fn resample_into(input: &[f32], src_rate: u32, dst_rate: u32, out: &mut Vec<
     }
 }
 
-/// Lightweight 9-band Goertzel energy analyzer for smooth voice waveform bars.
+/// Lightweight 9-band Goertzel analyzer driving the voice visuals.
+/// Levels are relative to the speaker's own recent loudness, so a quiet microphone
+/// moves the strings, glow and bars as much as a loud one, while room noise stays flat.
 pub struct BandAnalyzer {
+    sample_rate: f32,
     coeffs: [f32; LEVEL_BANDS],
     smoothed: [f32; LEVEL_BANDS],
+    noise_rms: f32,
+    peak_rms: f32,
+    peak_mag: f32,
 }
 
 impl Default for BandAnalyzer {
@@ -135,13 +141,21 @@ impl BandAnalyzer {
     const FREQS: [f32; LEVEL_BANDS] = [
         110.0, 180.0, 290.0, 440.0, 680.0, 1050.0, 1600.0, 2400.0, 3500.0,
     ];
+    /// Speech energy falls with frequency; this evens the bands out.
+    const TILT: [f32; LEVEL_BANDS] = [1.0, 1.0, 1.1, 1.3, 1.8, 2.6, 3.6, 5.0, 7.0];
+    const NOISE_MIN: f32 = 0.0004;
+    const NOISE_MAX: f32 = 0.006;
+    const PEAK_MIN: f32 = 0.006;
 
     pub fn new(sample_rate: u32) -> Self {
         let sr = sample_rate as f32;
-        let coeffs = std::array::from_fn(|i| 2.0 * (TAU * Self::FREQS[i] / sr).cos());
         Self {
-            coeffs,
+            sample_rate: sr,
+            coeffs: std::array::from_fn(|i| 2.0 * (TAU * Self::FREQS[i] / sr).cos()),
             smoothed: [0.0; LEVEL_BANDS],
+            noise_rms: 0.0015,
+            peak_rms: Self::PEAK_MIN,
+            peak_mag: Self::PEAK_MIN,
         }
     }
 
@@ -153,36 +167,50 @@ impl BandAnalyzer {
             return (self.smoothed, 0.0);
         }
 
+        let dt = samples_16k.len() as f32 / self.sample_rate;
         let n = samples_16k.len().min(512);
         let slice = &samples_16k[samples_16k.len() - n..];
-
-        let mut sum_sq = 0.0_f32;
-        for &x in slice {
-            sum_sq += x * x;
-        }
-        let rms = (sum_sq / n as f32).sqrt();
-        let norm_rms = ((rms * 11.0).clamp(0.0, 1.0)).powf(0.75);
-
         let inv_n = 1.0 / n as f32;
-        for band in 0..LEVEL_BANDS {
+        let rms = (slice.iter().map(|x| x * x).sum::<f32>() * inv_n).sqrt();
+
+        // Noise floor drops at once and creeps up slowly; peaks jump up and fade over seconds.
+        self.noise_rms = if rms < self.noise_rms {
+            rms
+        } else {
+            self.noise_rms * (1.0 + 0.15 * dt)
+        }
+        .clamp(Self::NOISE_MIN, Self::NOISE_MAX);
+        let fade = (-dt / 4.0).exp();
+        self.peak_rms = (self.peak_rms * fade).max(rms).max(Self::PEAK_MIN);
+
+        let mut mags = [0.0_f32; LEVEL_BANDS];
+        for (band, mag) in mags.iter_mut().enumerate() {
             let c = self.coeffs[band];
-            let mut s1 = 0.0_f32;
-            let mut s2 = 0.0_f32;
+            let (mut s1, mut s2) = (0.0_f32, 0.0_f32);
             for &x in slice {
                 let s0 = x + c * s1 - s2;
                 s2 = s1;
                 s1 = s0;
             }
             let power = (s1 * s1 + s2 * s2 - c * s1 * s2).max(0.0);
-            let mag = power.sqrt() * inv_n * 2.0;
-            // Weight higher vocal formants slightly so the pill looks balanced during speech.
-            let gain = 7.0 + band as f32 * 1.15;
-            let raw = (mag * gain + norm_rms * 0.28).clamp(0.0, 1.0).powf(0.72);
-            let alpha = if raw > self.smoothed[band] { 0.58 } else { 0.24 };
-            self.smoothed[band] = self.smoothed[band] * (1.0 - alpha) + raw * alpha;
+            *mag = power.sqrt() * inv_n * 2.0 * Self::TILT[band];
+        }
+        let loudest = mags.iter().copied().fold(0.0_f32, f32::max);
+        self.peak_mag = (self.peak_mag * fade).max(loudest).max(Self::PEAK_MIN);
+
+        // Closed at the noise floor, fully open a few times above it.
+        let g = ((rms / self.noise_rms - 2.0) / 3.0).clamp(0.0, 1.0);
+        let gate = g * g * (3.0 - 2.0 * g);
+        let loudness = (rms / self.peak_rms).powf(0.6) * gate;
+
+        for (band, mag) in mags.iter().enumerate() {
+            let shape = (mag / self.peak_mag).powf(0.5) * gate;
+            let raw = (0.55 * loudness + 0.65 * shape).min(0.92);
+            let tau = if raw > self.smoothed[band] { 0.012 } else { 0.045 };
+            self.smoothed[band] += (raw - self.smoothed[band]) * (1.0 - (-dt / tau).exp());
         }
 
-        (self.smoothed, norm_rms)
+        (self.smoothed, loudness)
     }
 }
 
@@ -389,5 +417,37 @@ mod tests {
         // Band 3 is centered at 440 Hz and should dominate low/high extremes.
         assert!(bands[3] > bands[0]);
         assert!(bands[3] > bands[8]);
+    }
+
+    /// Syllable-like bursts of a vowel-ish tone stack at the given amplitude.
+    fn peak_level(amp: f32) -> f32 {
+        let mut analyzer = BandAnalyzer::new(TARGET_SAMPLE_RATE);
+        let mut top = 0.0_f32;
+        for chunk in 0..200 {
+            let on = (chunk / 10) % 2 == 1;
+            let samples: Vec<f32> = (0..256)
+                .map(|i| {
+                    let t = (chunk * 256 + i) as f32 / TARGET_SAMPLE_RATE as f32;
+                    let voice: f32 = [180.0, 440.0, 1050.0].iter().map(|f| (TAU * f * t).sin()).sum();
+                    let hiss = 0.0004 * (TAU * 5100.0 * t).sin();
+                    hiss + if on { voice * amp / 3.0 } else { 0.0 }
+                })
+                .collect();
+            let (bands, _) = analyzer.update(&samples);
+            top = top.max(bands.iter().copied().fold(0.0, f32::max));
+        }
+        top
+    }
+
+    #[test]
+    fn quiet_and_loud_voices_move_the_visuals_alike() {
+        let (quiet, loud) = (peak_level(0.02), peak_level(0.5));
+        assert!(quiet > 0.6, "quiet voice barely moves: {quiet}");
+        assert!((quiet - loud).abs() < 0.25, "quiet {quiet} vs loud {loud}");
+    }
+
+    #[test]
+    fn room_noise_stays_flat() {
+        assert!(peak_level(0.0) < 0.05);
     }
 }
