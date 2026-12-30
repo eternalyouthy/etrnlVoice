@@ -142,6 +142,8 @@ struct SessionState {
     language_pref: LanguageSetting,
     window_title: String,
     detected_lang: Option<String>,
+    /// The mid-stream guess of the language has been made, whether it worked out or not.
+    guessed: bool,
     /// Whole recording (Auto only): the language is decided again on all of it at the end.
     pcm: Vec<f32>,
     words: Vec<Word>,
@@ -156,6 +158,7 @@ impl SessionState {
             language_pref,
             window_title,
             detected_lang: language_pref.as_fixed_code().map(str::to_string),
+            guessed: false,
             pcm: Vec::new(),
             words: Vec::new(),
             total_samples: 0,
@@ -327,15 +330,13 @@ fn create_transcription<'m>(
     custom_words: &[String],
 ) -> Result<Transcription<'m>, String> {
     let mut tx = Transcription::new(models.for_lang(lang)?, lang, DEFAULT_BEAM)?;
-    let mut sources: Vec<(&str, f32)> = Vec::with_capacity(3);
+    let mut sources: Vec<(&str, f32)> = Vec::with_capacity(custom_words.len() + 2);
     let trimmed = window_title.trim();
     if !trimmed.is_empty() {
         sources.push((trimmed, 2.0));
     }
-    let custom_joined = custom_words.join(" ");
-    if !custom_joined.is_empty() {
-        sources.push((custom_joined.as_str(), 1.8));
-    }
+    // One source each: neighbours within a source are also expected to be said together.
+    sources.extend(custom_words.iter().map(|w| (w.as_str(), 1.8)));
     if matches!(lang, "ru" | "uk") {
         sources.push((CORE_ASR_HINTS, 1.0));
     }
@@ -392,8 +393,9 @@ fn asr_loop(
                     tx.push(&samples);
                     s.asr_ms_accum += t0.elapsed().as_secs_f64() * 1000.0;
                     drain_words(tx, &mut s.words, &mut s.asr_ms_accum);
-                } else if s.pcm.len() >= AUTO_LID_TRIGGER_SAMPLES {
+                } else if !s.guessed && s.pcm.len() >= AUTO_LID_TRIGGER_SAMPLES {
                     // First guess, so text is ready the moment the key is released.
+                    s.guessed = true;
                     let (odds, lid_ms) = detect_language(lid, models, &s.pcm);
                     let lang = odds.pick();
                     s.lid_ms = lid_ms;

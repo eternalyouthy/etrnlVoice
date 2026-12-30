@@ -94,11 +94,15 @@ impl CleanupClient {
             .send(payload.to_string())
         {
             Ok(r) => r,
-            Err(_) => {
+            Err(e) => {
+                let note = match e {
+                    ureq::Error::Timeout(_) => "Cleanup timed out",
+                    _ => "Cleanup unavailable",
+                };
                 return CleanupOutcome {
                     text: trimmed.to_string(),
                     applied: false,
-                    note: Some("Cleanup timed out".to_string()),
+                    note: Some(note.to_string()),
                     elapsed_ms: t0.elapsed().as_millis() as u64,
                 };
             }
@@ -169,7 +173,8 @@ pub fn normalize_output(raw: &str) -> String {
 }
 
 fn tokenize_words(s: &str) -> Vec<String> {
-    s.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
+    s.replace('’', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
         .filter(|w| !w.is_empty())
         .map(|w| w.trim_matches(['-', '\'']).to_lowercase())
         .filter(|w| !w.is_empty())
@@ -188,16 +193,55 @@ fn is_pure_filler(w: &str) -> bool {
 fn is_negation(w: &str) -> bool {
     matches!(
         w,
-        "не" | "ни" | "нет" | "not" | "no" | "never" | "none" | "don't" | "doesn't" | "didn't"
-            | "can't" | "won't" | "nicht" | "kein" | "keine" | "keinen" | "nie" | "pas" | "jamais"
-            | "nunca"
-    )
+        "не" | "ни" | "нет" | "not" | "no" | "never" | "none" | "cannot" | "nicht" | "kein"
+            | "keine" | "keinen" | "nie" | "pas" | "jamais" | "nunca"
+    ) || w.ends_with("n't")
 }
 
-fn contains_self_correction_cue(tokens: &[String]) -> bool {
-    tokens
-        .iter()
-        .any(|t| matches!(t.as_str(), "нет" | "no" | "wait" | "sorry" | "точнее"))
+/// A stuttered "не, не" counts once.
+fn count_negations(tokens: &[String]) -> usize {
+    let mut words: Vec<&String> = tokens.iter().filter(|w| !is_pure_filler(w)).collect();
+    words.dedup();
+    words.into_iter().filter(|w| is_negation(w)).count()
+}
+
+/// Whether the speaker took something back: "в пятницу, нет, в четверг". The cue has to stand on
+/// its own after the words it corrects; "Нет, не удаляй" and "у меня нет" take nothing back.
+fn corrects_itself(input: &str) -> bool {
+    input.replace(" - ", ",").split(['.', '!', '?', '…']).any(|sentence| {
+        let parts: Vec<Vec<String>> =
+            sentence.split([',', ';', '—', '–']).map(tokenize_words).collect();
+        (1..parts.len()).any(|i| {
+            let part: Vec<&str> = parts[i].iter().map(String::as_str).collect();
+            let aside = !part.is_empty()
+                && part.iter().all(|w| matches!(*w, "нет" | "no" | "wait" | "sorry"))
+                && parts.get(i + 1).is_some_and(|next| !next.is_empty());
+            let rephrased = matches!(part[..], ["точнее" | "вернее", ..] | ["i", "mean", ..]);
+            (aside || rephrased) && parts[..i].iter().map(Vec::len).sum::<usize>() >= 2
+        })
+    })
+}
+
+/// "1,000" and "1 000" are the same number as "1000".
+fn join_thousands(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
+    let separates = |i: usize| {
+        matches!(chars[i], ',' | '.' | ' ' | '\u{a0}' | '\u{202f}')
+            && i > 0
+            && digit(i - 1)
+            && (1..=3).all(|k| digit(i + k))
+            && !digit(i + 4)
+    };
+    (0..chars.len()).filter(|&i| !separates(i)).map(|i| chars[i]).collect()
+}
+
+fn keeps_numbers(input: &str, output: &str) -> bool {
+    let kept = |input: &str, output: &str| {
+        let out = extract_digit_tokens(&tokenize_words(output));
+        extract_digit_tokens(&tokenize_words(input)).is_subset(&out)
+    };
+    kept(input, output) || kept(&join_thousands(input), &join_thousands(output))
 }
 
 fn extract_digit_tokens(tokens: &[String]) -> HashSet<String> {
@@ -217,8 +261,7 @@ fn extract_links_and_emails(s: &str) -> Vec<String> {
                 || (part.contains('@') && part.contains('.'))
         })
         .map(|part| {
-            part.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | ')' | '(' | '"' | '\''))
-                .to_lowercase()
+            part.trim_matches(|c: char| ",.;:!?…()[]<>«»“”\"'".contains(c)).to_lowercase()
         })
         .collect()
 }
@@ -267,21 +310,13 @@ pub fn validate_cleanup(
     }
 
     // Preserve digits unless the user explicitly corrected themselves.
-    let self_corrected = contains_self_correction_cue(&in_tokens);
-    if !self_corrected {
-        let in_digits = extract_digit_tokens(&in_tokens);
-        let out_digits = extract_digit_tokens(&out_tokens);
-        for d in in_digits {
-            if !out_digits.contains(&d) {
-                return Err("Fallback: number dropped");
-            }
-        }
+    let self_corrected = corrects_itself(input);
+    if !self_corrected && !keeps_numbers(input, output) {
+        return Err("Fallback: number dropped");
     }
 
     // Preserve negations (e.g. "не", "not") unless self-correction occurred.
-    let in_neg_count = in_tokens.iter().filter(|w| is_negation(w)).count();
-    let out_neg_count = out_tokens.iter().filter(|w| is_negation(w)).count();
-    if in_neg_count > 0 && out_neg_count == 0 && !self_corrected {
+    if !self_corrected && count_negations(&out_tokens) < count_negations(&in_tokens) {
         return Err("Fallback: negation dropped");
     }
 
@@ -377,6 +412,37 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn passes(input: &str, output: &str) -> bool {
+        validate_cleanup(input, output, Some("eos"), false).is_ok()
+    }
+
+    #[test]
+    fn an_ordinary_no_does_not_switch_the_checks_off() {
+        assert!(!passes("Нет, не удаляй файл 42.", "Нет, удаляй файл 42."));
+        assert!(!passes("Нет, не удаляй файл 42.", "Нет, не удаляй файл."));
+        assert!(!passes("No, do not send 500 dollars.", "No, do not send dollars."));
+        assert!(!passes("У меня нет времени до 15 числа.", "У меня нет времени до числа."));
+        assert!(!passes("Ну, нет, не удаляй файл 42.", "Удаляй файл."));
+        assert!(!passes("Не удаляй и не отправляй.", "Не удаляй и отправляй."));
+        assert!(!passes("I don’t think we should.", "I think we should."));
+    }
+
+    #[test]
+    fn corrections_and_stutter_still_pass() {
+        assert!(passes("Встреча в 5, точнее в 6 вечера.", "Встреча в 6 вечера."));
+        assert!(passes("Meet me at 5, no, wait, at 6 tomorrow.", "Meet me at 6 tomorrow."));
+        assert!(passes("Не, не удаляй этот файл.", "Не удаляй этот файл."));
+        assert!(passes("I don't know.", "I do not know."));
+    }
+
+    #[test]
+    fn a_reformatted_number_or_link_is_not_a_lost_one() {
+        assert!(passes("Send 1,000 dollars today.", "Send 1000 dollars today."));
+        assert!(passes("Переведи 25 000 рублей.", "Переведи 25000 рублей."));
+        assert!(!passes("Send 1,000 dollars today.", "Send 100 dollars today."));
+        assert!(passes("Is it a@b.com?", "Is it a@b.com."));
     }
 
     #[test]

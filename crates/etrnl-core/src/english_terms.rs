@@ -582,11 +582,11 @@ pub fn restore_english(text: &str, language: &str) -> String {
     let mut i = 0;
 
     while i < raw_tokens.len() {
-        // 1. Greedy multi-word phrase match (only if internal tokens have no trailing sentence break).
+        // 1. Greedy multi-word phrase match (only if no punctuation stands between the words).
         if let Some((len, replacement, preserve_case)) = match_phrase(&lowers, i) {
-            let internal_break = parsed[i..i + len - 1]
-                .iter()
-                .any(|(_, _, trail)| !trail.is_empty());
+            let internal_break = parsed[i..i + len]
+                .windows(2)
+                .any(|w| !w[0].2.is_empty() || !w[1].0.is_empty());
             if !internal_break {
                 let lead = parsed[i].0;
                 let trail = parsed[i + len - 1].2;
@@ -682,6 +682,12 @@ mod tests {
             restore_english("Детейлс потом, а превью в фигма!", "ru"),
             "Details потом, а preview в Figma!"
         );
+    }
+
+    #[test]
+    fn punctuation_between_the_words_survives() {
+        let input = "Это пул (реквест) в работе.";
+        assert_eq!(restore_english(input, "ru"), input);
     }
 
     #[test]

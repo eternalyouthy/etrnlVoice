@@ -24,7 +24,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_TOPMOST,
     MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassW, SPI_GETCLIENTAREAANIMATION,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
     SystemParametersInfoW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TranslateMessage, ULW_ALPHA,
     UpdateLayeredWindow, WM_APP, WM_QUIT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -64,12 +64,12 @@ pub enum OverlayMode {
 }
 
 struct SharedOverlayState {
-    mode: Mutex<OverlayMode>,
+    /// What to show, and when it goes away by itself.
+    mode: Mutex<(OverlayMode, Option<Instant>)>,
     position: AtomicU8,
     accent: Mutex<Accent>,
     style: Mutex<OverlayStyle>,
     target_hwnd: Mutex<isize>,
-    expire_at: Mutex<Option<Instant>>,
     hwnd_raw: Mutex<isize>,
     levels: SharedLevels,
 }
@@ -83,12 +83,11 @@ pub struct OverlayController {
 impl OverlayController {
     pub fn start(levels: SharedLevels, position: OverlayPosition) -> Result<Self, String> {
         let shared = Arc::new(SharedOverlayState {
-            mode: Mutex::new(OverlayMode::Hidden),
+            mode: Mutex::new((OverlayMode::Hidden, None)),
             position: AtomicU8::new(if position == OverlayPosition::Top { 1 } else { 0 }),
             accent: Mutex::new(Accent::default()),
             style: Mutex::new(OverlayStyle::default()),
             target_hwnd: Mutex::new(0),
-            expire_at: Mutex::new(None),
             hwnd_raw: Mutex::new(0),
             levels,
         });
@@ -142,15 +141,13 @@ impl OverlayController {
     }
 
     pub fn set_mode(&self, mode: OverlayMode) {
+        let shown_ms = match mode {
+            OverlayMode::Done => Some(800),
+            OverlayMode::Notice(_) => Some(1500),
+            _ => None,
+        };
         if let Ok(mut g) = self.shared.mode.lock() {
-            *g = mode.clone();
-        }
-        if let Ok(mut exp) = self.shared.expire_at.lock() {
-            *exp = match mode {
-                OverlayMode::Done => Some(Instant::now() + Duration::from_millis(800)),
-                OverlayMode::Notice(_) => Some(Instant::now() + Duration::from_millis(1500)),
-                _ => None,
-            };
+            *g = (mode, shown_ms.map(|ms| Instant::now() + Duration::from_millis(ms)));
         }
         self.notify();
     }
@@ -695,7 +692,7 @@ fn wait_for_next_frame(last: &mut Instant) {
         ..Default::default()
     };
     let hz = match unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut info) } {
-        Ok(()) if info.rateRefresh.uiDenominator > 0 => {
+        Ok(()) if info.rateRefresh.uiDenominator > 0 && info.rateRefresh.uiNumerator > 0 => {
             info.rateRefresh.uiNumerator as f32 / info.rateRefresh.uiDenominator as f32
         }
         _ => 60.0,
@@ -703,12 +700,17 @@ fn wait_for_next_frame(last: &mut Instant) {
     // Half a refresh of slack: the wake-ups themselves are not perfectly even.
     let due = Duration::from_secs_f32((refreshes_per_frame(hz) as f32 - 0.5) / hz.max(1.0));
     loop {
+        let asked = Instant::now();
         if unsafe { DwmFlush() }.is_err() {
             thread::sleep(Duration::from_millis(16));
             break;
         }
         if last.elapsed() >= due {
             break;
+        }
+        // With the screen off there may be nothing to wait for.
+        if asked.elapsed() < Duration::from_millis(1) {
+            thread::sleep(Duration::from_millis(1));
         }
     }
     *last = Instant::now();
@@ -777,6 +779,8 @@ unsafe fn run_overlay_thread(
     let mut animating = false;
     let mut last_frame = Instant::now();
     let mut area = Area { x: 0, y: 0, w: CANVAS_LOGICAL_W as i32, h: CANVAS_LOGICAL_H as i32, scale: 1.0 };
+    // The window and the edge of the screen that `area` was worked out for.
+    let mut placed_for = (0, OverlayPosition::Bottom);
     let mut watcher = BackdropWatcher::new();
     let mut looked_at = Instant::now();
 
@@ -808,30 +812,13 @@ unsafe fn run_overlay_thread(
         }
 
         if draw {
-            // Auto-expire Done (800ms) and Notice (1500ms).
-            let expired = shared
-                .expire_at
-                .lock()
-                .ok()
-                .and_then(|exp| *exp)
-                .map(|until| Instant::now() >= until)
-                .unwrap_or(false);
-            if expired {
-                if let Ok(mut m) = shared.mode.lock() {
-                    if matches!(*m, OverlayMode::Done | OverlayMode::Notice(_)) {
-                        *m = OverlayMode::Hidden;
-                    }
+            let desired = shared.mode.lock().map_or(OverlayMode::Hidden, |mut m| {
+                if m.1.is_some_and(|until| Instant::now() >= until) {
+                    *m = (OverlayMode::Hidden, None);
                 }
-                if let Ok(mut exp) = shared.expire_at.lock() {
-                    *exp = None;
-                }
-            }
-
-            let desired = shared
-                .mode
-                .lock()
-                .map(|m| m.clone())
-                .unwrap_or(OverlayMode::Hidden);
+                m.0.clone()
+            });
+            let mut appearing = false;
 
             if desired == OverlayMode::Hidden {
                 renderer.target_visibility = 0.0;
@@ -844,25 +831,20 @@ unsafe fn run_overlay_thread(
                 renderer.accent = shared.accent.lock().map(|a| *a).unwrap_or_default();
                 renderer.style = shared.style.lock().map(|s| *s).unwrap_or_default();
 
+                let target_raw = shared.target_hwnd.lock().map(|g| *g).unwrap_or(0);
+                let place = || unsafe { monitor_placement(HWND(target_raw as *mut std::ffi::c_void), pos) };
+                // The last message may still be fading when a dictation starts on another screen.
+                if renderer.visibility > 0.01 && placed_for != (target_raw, pos) && place() != area {
+                    renderer.visibility = 0.0;
+                }
+                placed_for = (target_raw, pos);
+
                 if renderer.visibility <= 0.01 {
                     renderer.animations_enabled = windows_animations_enabled();
-                    let target_raw = shared.target_hwnd.lock().map(|g| *g).unwrap_or(0);
-                    let target_hwnd = HWND(target_raw as *mut std::ffi::c_void);
-                    area = unsafe { monitor_placement(target_hwnd, pos) };
+                    area = place();
                     renderer.set_backdrop(watcher.begin(area));
                     looked_at = Instant::now();
-                    unsafe {
-                        let _ = ShowWindowNoActivate(hwnd);
-                        let _ = SetWindowPos(
-                            hwnd,
-                            Some(HWND_TOPMOST),
-                            area.x,
-                            area.y,
-                            area.w,
-                            area.h,
-                            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE,
-                        );
-                    }
+                    appearing = true;
                 } else if looked_at.elapsed() >= BACKDROP_EVERY {
                     watcher.request(area);
                     looked_at = Instant::now();
@@ -877,6 +859,11 @@ unsafe fn run_overlay_thread(
             let pixmap = renderer.render_frame(area.w as u32, area.h as u32, area.scale, &shared.levels);
             unsafe {
                 push_layered_bitmap(hwnd, &pixmap, area.x, area.y);
+                if appearing {
+                    let _ = ShowWindowNoActivate(hwnd);
+                    let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE;
+                    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                }
             }
 
             animating = renderer.target_visibility > 0.0 || renderer.visibility > 0.005;

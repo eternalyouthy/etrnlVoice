@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -7,8 +8,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
-    SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
@@ -29,8 +30,15 @@ use windows::core::PCWSTR;
 
 use crate::hotkey::wait_modifiers_released;
 
+const CF_TEXT: u32 = 1;
+const CF_BITMAP: u32 = 2;
+const CF_METAFILEPICT: u32 = 3;
+const CF_OEMTEXT: u32 = 7;
+const CF_DIB: u32 = 8;
+const CF_PALETTE: u32 = 9;
 const CF_UNICODETEXT: u32 = 13;
-static CLIPBOARD_GEN: AtomicU64 = AtomicU64::new(0);
+const CF_ENHMETAFILE: u32 = 14;
+const CF_DIBV5: u32 = 17;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InsertOutcome {
@@ -183,21 +191,40 @@ unsafe fn set_global_bytes(format: u32, bytes: &[u8]) -> bool {
 }
 
 unsafe fn mark_excluded_from_clipboard_history() {
-    let exclude_name = wide_null("ExcludeClipboardContentFromMonitorProcessing");
-    let exclude_fmt = unsafe { RegisterClipboardFormatW(PCWSTR(exclude_name.as_ptr())) };
+    let exclude_fmt = registered_format("ExcludeClipboardContentFromMonitorProcessing");
     if exclude_fmt != 0 {
         let _ = unsafe { set_global_bytes(exclude_fmt, &1u32.to_le_bytes()) };
     }
 
-    let history_name = wide_null("CanIncludeInClipboardHistory");
-    let history_fmt = unsafe { RegisterClipboardFormatW(PCWSTR(history_name.as_ptr())) };
+    let history_fmt = registered_format("CanIncludeInClipboardHistory");
     if history_fmt != 0 {
         let _ = unsafe { set_global_bytes(history_fmt, &0u32.to_le_bytes()) };
     }
 }
 
-unsafe fn read_current_unicode_clipboard() -> Option<Vec<u8>> {
-    let h = unsafe { GetClipboardData(CF_UNICODETEXT) }.ok()?;
+/// What was on the clipboard: each format and its bytes.
+type Saved = Vec<(u32, Vec<u8>)>;
+
+/// The clipboard as it was before a dictation was put there for pasting.
+struct Borrowed {
+    generation: u64,
+    saved: Saved,
+}
+
+static BORROWED: Mutex<Option<Borrowed>> = Mutex::new(None);
+
+fn registered_format(name: &str) -> u32 {
+    let name = wide_null(name);
+    unsafe { RegisterClipboardFormatW(PCWSTR(name.as_ptr())) }
+}
+
+/// Goes with a borrowed clipboard: once it is gone, someone has copied something else.
+fn borrowed_format() -> u32 {
+    registered_format("etrnlVoice Borrowed")
+}
+
+unsafe fn read_format(format: u32) -> Option<Vec<u8>> {
+    let h = unsafe { GetClipboardData(format) }.ok()?;
     let hglob = HGLOBAL(h.0);
     let size = unsafe { GlobalSize(hglob) };
     if size == 0 {
@@ -212,21 +239,111 @@ unsafe fn read_current_unicode_clipboard() -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// Copies everything on the open clipboard that is plain memory: text, pictures, files, formatting.
+unsafe fn save_clipboard() -> Saved {
+    // Apps may produce a format only when asked for it, so the list is cut short if that is slow.
+    let deadline = Instant::now() + Duration::from_millis(150);
+    // Pointers into the app that copied, useless once its data has been replaced.
+    let skipped = [registered_format("DataObject"), registered_format("Ole Private Data")];
+
+    let mut saved: Saved = Vec::new();
+    if let Some(text) = unsafe { read_format(CF_UNICODETEXT) } {
+        saved.push((CF_UNICODETEXT, text));
+    }
+    let mut format = 0;
+    while Instant::now() < deadline {
+        format = unsafe { EnumClipboardFormats(format) };
+        let done = |f: u32| saved.iter().any(|s| s.0 == f);
+        let wanted = match format {
+            0 => break,
+            CF_UNICODETEXT => false,
+            // Windows makes these from the Unicode text and from the other kind of picture.
+            CF_TEXT | CF_OEMTEXT => !done(CF_UNICODETEXT),
+            CF_DIB => !done(CF_DIBV5),
+            CF_DIBV5 => !done(CF_DIB),
+            // Handles of drawing objects, and formats private to one window.
+            CF_BITMAP | CF_METAFILEPICT | CF_PALETTE | CF_ENHMETAFILE | 0x80..=0x3FF => false,
+            f => !skipped.contains(&f),
+        };
+        if wanted && let Some(data) = unsafe { read_format(format) } {
+            saved.push((format, data));
+        }
+    }
+    saved
+}
+
+/// Fills the open, just emptied clipboard with what was saved. It is in the history already.
+unsafe fn put_back(saved: &Saved) {
+    for (format, data) in saved {
+        let _ = unsafe { set_global_bytes(*format, data) };
+    }
+    if !saved.is_empty() {
+        unsafe { mark_excluded_from_clipboard_history() };
+    }
+}
+
+/// Replaces what is on the open clipboard, keeping the text out of the clipboard history.
+unsafe fn write_text(text: &str) -> bool {
+    let wide = wide_null(text);
+    let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
+    unsafe {
+        if EmptyClipboard().is_err() || !set_global_bytes(CF_UNICODETEXT, bytes) {
+            return false;
+        }
+        mark_excluded_from_clipboard_history();
+    }
+    true
+}
+
 pub fn copy_to_clipboard_excluded(text: &str) -> bool {
     let Some(_clip) = ClipboardSession::open(120) else {
         return false;
     };
-    let wide = wide_null(text);
-    let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
+    unsafe { write_text(text) }
+}
+
+unsafe fn borrowed_generation() -> Option<u64> {
+    let data = unsafe { read_format(borrowed_format()) }?;
+    Some(u64::from_le_bytes(data.get(..8)?.try_into().ok()?))
+}
+
+/// Puts the text on the clipboard for one paste; give it back with `return_clipboard`.
+fn borrow_clipboard(text: &str) -> Option<u64> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let _clip = ClipboardSession::open(120)?;
+    let mut borrowed = BORROWED.lock().ok()?;
     unsafe {
-        if EmptyClipboard().is_err() {
-            return false;
+        let saved = match borrowed.take() {
+            // The last dictation is still there; what counts is what was there before it.
+            Some(b) if borrowed_generation() == Some(b.generation) => b.saved,
+            _ => save_clipboard(),
+        };
+        if !write_text(text) {
+            put_back(&saved);
+            return None;
         }
-        let set_ok = set_global_bytes(CF_UNICODETEXT, bytes);
-        if set_ok {
-            mark_excluded_from_clipboard_history();
+        let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        let _ = set_global_bytes(borrowed_format(), &generation.to_le_bytes());
+        *borrowed = Some(Borrowed { generation, saved });
+        Some(generation)
+    }
+}
+
+/// Brings back what the user had on the clipboard, unless something was copied since.
+fn return_clipboard(generation: u64) {
+    let Some(_clip) = ClipboardSession::open(500) else {
+        return;
+    };
+    let Ok(mut borrowed) = BORROWED.lock() else {
+        return;
+    };
+    let Some(b) = borrowed.take_if(|b| b.generation == generation) else {
+        return;
+    };
+    unsafe {
+        if borrowed_generation() == Some(generation) && EmptyClipboard().is_ok() {
+            put_back(&b.saved);
         }
-        set_ok
     }
 }
 
@@ -359,65 +476,20 @@ pub fn insert_text(target_hwnd_raw: isize, text: &str) -> (InsertOutcome, u64) {
 
     wait_modifiers_released(350);
 
-    let generation = CLIPBOARD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-
-    let (previous_unicode, wrote) = {
-        let Some(_clip) = ClipboardSession::open(120) else {
-            send_unicode_fallback(text);
-            return (
-                InsertOutcome::TypedUnicode,
-                t0.elapsed().as_millis() as u64,
-            );
-        };
-
-        let previous_unicode = unsafe { read_current_unicode_clipboard() };
-        let wide = wide_null(text);
-        let bytes =
-            unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
-        let wrote = unsafe {
-            if EmptyClipboard().is_err() {
-                false
-            } else {
-                let ok = set_global_bytes(CF_UNICODETEXT, bytes);
-                if ok {
-                    mark_excluded_from_clipboard_history();
-                }
-                ok
-            }
-        };
-        (previous_unicode, wrote)
-    };
-
-    if !wrote {
+    let Some(generation) = borrow_clipboard(text) else {
         send_unicode_fallback(text);
         return (
             InsertOutcome::TypedUnicode,
             t0.elapsed().as_millis() as u64,
         );
-    }
+    };
 
     send_ctrl_v();
 
-    // Restore the user's previous clipboard after the target app reads Ctrl+V,
-    // guarded by a generation counter so rapid back-to-back dictations never collide.
+    // The target app reads the clipboard some time after Ctrl+V.
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(260));
-        if CLIPBOARD_GEN.load(Ordering::SeqCst) != generation {
-            return;
-        }
-        let Some(_clip) = ClipboardSession::open(100) else {
-            return;
-        };
-        if CLIPBOARD_GEN.load(Ordering::SeqCst) != generation {
-            return;
-        }
-        unsafe {
-            if EmptyClipboard().is_ok() {
-                if let Some(prev) = previous_unicode {
-                    let _ = set_global_bytes(CF_UNICODETEXT, &prev);
-                }
-            }
-        }
+        return_clipboard(generation);
     });
 
     (InsertOutcome::Pasted, t0.elapsed().as_millis() as u64)
@@ -427,47 +499,77 @@ pub fn insert_text(target_hwnd_raw: isize, text: &str) -> (InsertOutcome, u64) {
 mod tests {
     use super::*;
 
+    fn open() -> ClipboardSession {
+        ClipboardSession::open(1000).expect("failed opening clipboard")
+    }
+
+    fn text_on_clipboard() -> Option<String> {
+        let _clip = open();
+        let bytes = unsafe { read_format(CF_UNICODETEXT) }?;
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        String::from_utf16(&units).ok()
+    }
+
+    /// One test, because there is only one clipboard. It ends as the user left it.
     #[test]
-    fn clipboard_roundtrip_preserves_unicode() {
-        let sample = "Смотря какой fabric, смотря сколько details — Привіт!";
-
-        let saved = {
-            let Some(_clip) = ClipboardSession::open(250) else {
-                panic!("failed opening clipboard for backup");
-            };
-            unsafe { read_current_unicode_clipboard() }
+    fn a_paste_only_borrows_the_clipboard() {
+        let users = {
+            let _clip = open();
+            unsafe { save_clipboard() }
         };
+        let result = std::panic::catch_unwind(|| {
+            let sample = "Смотря какой fabric, смотря сколько details — Привіт!";
+            assert!(copy_to_clipboard_excluded(sample));
+            assert_eq!(text_on_clipboard().as_deref(), Some(sample));
 
-        assert!(
-            copy_to_clipboard_excluded(sample),
-            "copy_to_clipboard_excluded must succeed with HWND_MESSAGE owner"
-        );
-
-        let read_back = {
-            let Some(_clip) = ClipboardSession::open(250) else {
-                panic!("failed opening clipboard for verification");
-            };
-            let bytes = unsafe { read_current_unicode_clipboard() }
-                .expect("CF_UNICODETEXT missing after write");
-            let u16s: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .take_while(|&u| u != 0)
-                .collect();
-            String::from_utf16(&u16s).expect("valid UTF-16")
-        };
-
-        // Restore original clipboard before asserting so tests leave it clean.
-        if let Some(_clip) = ClipboardSession::open(250) {
-            unsafe {
-                if EmptyClipboard().is_ok() {
-                    if let Some(prev) = saved {
-                        let _ = set_global_bytes(CF_UNICODETEXT, &prev);
-                    }
+            // A copied picture, with a format of its own next to it.
+            let mut dib = vec![0u8; 40 + 4];
+            dib[..16].copy_from_slice(&[40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 32, 0]);
+            dib[40..].copy_from_slice(&[1, 2, 3, 255]);
+            let own = registered_format("etrnlVoice Test");
+            {
+                let _clip = open();
+                unsafe {
+                    EmptyClipboard().unwrap();
+                    assert!(set_global_bytes(CF_DIB, &dib) && set_global_bytes(own, b"layers"));
                 }
             }
-        }
+            // Two dictations in a row: the first one is not what the user had.
+            let first = borrow_clipboard("one").unwrap();
+            let second = borrow_clipboard("two").unwrap();
+            return_clipboard(first);
+            assert_eq!(text_on_clipboard().as_deref(), Some("two"));
+            return_clipboard(second);
+            {
+                let _clip = open();
+                unsafe {
+                    assert_eq!(read_format(CF_DIB).unwrap()[..44], dib);
+                    assert_eq!(read_format(own).unwrap()[..6], *b"layers");
+                    let history = registered_format("CanIncludeInClipboardHistory");
+                    assert_eq!(read_format(history).unwrap()[..4], [0; 4]);
+                    assert_eq!(read_format(CF_UNICODETEXT), None);
+                }
+            }
 
-        assert_eq!(read_back, sample);
+            // Whatever is copied right after the paste stays.
+            let paste = borrow_clipboard("three").unwrap();
+            assert!(copy_to_clipboard_excluded("copied by the user"));
+            return_clipboard(paste);
+            assert_eq!(text_on_clipboard().as_deref(), Some("copied by the user"));
+        });
+        {
+            let _clip = open();
+            unsafe {
+                let _ = EmptyClipboard();
+                put_back(&users);
+            }
+        }
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
     }
 }

@@ -316,7 +316,7 @@ function renderStatus(snap: AppSnapshot) {
   } else if (snap.state === "inserting") {
     label = "Pasting";
   } else if (!snap.asr_ready) {
-    label = "Loading ASR";
+    label = snap.notice ? "ASR error" : "Loading ASR";
   } else if (snap.settings.cleanup_enabled && snap.cleanup_status === "warming_up") {
     label = "Warming GPU";
   } else if (snap.settings.cleanup_enabled && snap.cleanup_status === "starting") {
@@ -348,7 +348,9 @@ function renderStatus(snap: AppSnapshot) {
 }
 
 function renderMicList(snap: AppSnapshot) {
-  const signature = `${snap.default_microphone ?? ""}|${snap.microphones.join("|")}`;
+  const chosen = snap.settings.microphone;
+  const missing = chosen !== null && !snap.microphones.includes(chosen);
+  const signature = `${snap.default_microphone ?? ""}|${snap.microphones.join("|")}|${missing ? chosen : ""}`;
   if (selectMic.dataset.sig !== signature) {
     selectMic.dataset.sig = signature;
     selectMic.innerHTML = "";
@@ -366,8 +368,14 @@ function renderMicList(snap: AppSnapshot) {
       opt.textContent = mic;
       selectMic.appendChild(opt);
     }
+    if (missing) {
+      const opt = document.createElement("option");
+      opt.value = chosen;
+      opt.textContent = `${chosen} (not connected)`;
+      selectMic.appendChild(opt);
+    }
   }
-  selectMic.value = snap.settings.microphone ?? "";
+  selectMic.value = chosen ?? "";
 }
 
 function renderTranscriptToggle(snap: AppSnapshot) {
@@ -387,6 +395,12 @@ function renderTranscriptToggle(snap: AppSnapshot) {
   }
 }
 
+function renderNotes(notes: (string | null)[]) {
+  const text = notes.filter(Boolean).join(" · ");
+  transcriptNote.textContent = text;
+  transcriptNote.classList.toggle("hidden", !text);
+}
+
 function renderTranscript(snap: AppSnapshot) {
   const rec = snap.last_dictation;
   if (!rec) {
@@ -398,8 +412,7 @@ function renderTranscript(snap: AppSnapshot) {
         : `Press ${hotkeyText(snap)} anywhere to start dictating…`;
     transcriptMeta.classList.add("hidden");
     transcriptMeta.textContent = "";
-    transcriptNote.classList.add("hidden");
-    transcriptNote.textContent = "";
+    renderNotes([snap.notice]);
     renderTranscriptToggle(snap);
     return;
   }
@@ -428,17 +441,8 @@ function renderTranscript(snap: AppSnapshot) {
   transcriptMeta.textContent = parts.join(" · ");
   transcriptMeta.classList.remove("hidden");
 
-  const notes: string[] = [];
-  if (rec.insert_note) notes.push(rec.insert_note);
-  if (rec.cleanup_note) notes.push(rec.cleanup_note);
-  if (notes.length > 0) {
-    transcriptNote.textContent = notes.join(" · ");
-    transcriptNote.classList.remove("hidden");
-  } else {
-    transcriptNote.textContent = "";
-    transcriptNote.classList.add("hidden");
-  }
-
+  // A notice is newer than the phrase still on screen.
+  renderNotes(snap.notice ? [snap.notice] : [rec.insert_note, rec.cleanup_note]);
   renderTranscriptToggle(snap);
 }
 
@@ -485,6 +489,7 @@ function render(snap: AppSnapshot) {
     setSegActive(segAccent, accent_mode);
   }
   segCompute.classList.toggle("is-disabled", !snap.settings.cleanup_enabled);
+  segCompute.inert = !snap.settings.cleanup_enabled;
 }
 
 const hotkeyText = (snap: AppSnapshot) => snap.hotkey_keys.join(" + ");
@@ -554,15 +559,21 @@ function renderHotkeyChoice(snap: AppSnapshot) {
   hideHotkeyChoice(taken ? 2400 : 1100);
 }
 
-async function patchSettings(partial: Partial<UserSettings>) {
-  if (!currentSnapshot) return;
-  const next: UserSettings = { ...currentSnapshot.settings, ...partial };
-  try {
-    const snap = await invoke<AppSnapshot>("update_settings", { settings: next });
-    render(snap);
-  } catch (err) {
-    console.error("Failed updating settings:", err);
-  }
+let lastPatch: Promise<void> = Promise.resolve();
+
+/** One change at a time: each is made to the settings the previous one left. */
+function patchSettings(partial: Partial<UserSettings>) {
+  lastPatch = lastPatch.then(async () => {
+    if (!currentSnapshot) return;
+    const next: UserSettings = { ...currentSnapshot.settings, ...partial };
+    try {
+      render(await invoke<AppSnapshot>("update_settings", { settings: next }));
+    } catch (err) {
+      console.error("Failed updating settings:", err);
+      // Puts the control back to what is really set.
+      render(currentSnapshot);
+    }
+  });
 }
 
 function wireSeg<T extends string>(container: HTMLElement, onChange: (val: T) => void) {
@@ -629,6 +640,10 @@ async function init() {
         accent_hue2: accentHue2.valueAsNumber,
       });
     });
+    // There is no change event when the drag ends where it began.
+    for (const end of ["pointerup", "pointercancel", "keyup", "blur"]) {
+      strip.addEventListener(end, () => (draggingHue = false));
+    }
   }
   wireSeg<AccentMode>(segAccent, (val) => patchSettings({ accent_mode: val }));
   wireSeg<OverlayStyle>(segStyle, (val) => patchSettings({ overlay_style: val }));
@@ -704,8 +719,7 @@ async function init() {
     if (!rec) return;
     const text = transcriptView === "raw" ? rec.raw : rec.final_text;
     try {
-      await invoke("copy_text", { text });
-      btnCopy.textContent = "Copied";
+      btnCopy.textContent = (await invoke<boolean>("copy_text", { text })) ? "Copied" : "Not copied";
       if (copyResetTimer !== null) window.clearTimeout(copyResetTimer);
       copyResetTimer = window.setTimeout(() => {
         btnCopy.textContent = "Copy";

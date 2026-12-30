@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 use crate::autostart;
@@ -21,7 +22,7 @@ pub struct RuntimeConfig {
     pub gpu_layers: u32,
     pub llama_ctx: u32,
     pub cleanup_timeout_ms: u64,
-    pub llama_host: String,
+    pub llama_host: IpAddr,
     pub llama_port: u16,
     pub custom_words: Vec<String>,
     pub default_settings: UserSettings,
@@ -109,6 +110,11 @@ fn env_u16(key: &str, default: u16) -> u16 {
         .unwrap_or(default)
 }
 
+/// Dictated text must not leave this computer, so no other address is accepted.
+fn loopback_or_default(host: &str) -> IpAddr {
+    host.parse().ok().filter(IpAddr::is_loopback).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+}
+
 fn default_settings_path() -> PathBuf {
     let base = env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -168,14 +174,7 @@ impl RuntimeConfig {
             gpu_layers,
             llama_ctx: env_u32("ETRNL_LLAMA_CTX", 4096).clamp(512, 4096),
             cleanup_timeout_ms: env_u64("ETRNL_CLEANUP_TIMEOUT_MS", 3000),
-            llama_host: {
-                let host = env_str("ETRNL_LLAMA_HOST", "127.0.0.1");
-                if host == "localhost" {
-                    "127.0.0.1".to_string()
-                } else {
-                    host
-                }
-            },
+            llama_host: loopback_or_default(&env_str("ETRNL_LLAMA_HOST", "127.0.0.1")),
             llama_port: env_u16("ETRNL_LLAMA_PORT", 0),
             custom_words: env::var("ETRNL_CUSTOM_WORDS")
                 .ok()
@@ -210,7 +209,10 @@ impl RuntimeConfig {
         }
         let json = serde_json::to_string_pretty(settings)
             .map_err(|e| format!("Failed serializing settings: {e}"))?;
-        fs::write(&self.settings_path, json)
+        // Replaced as a whole: a process that ends halfway must not leave half a file.
+        let draft = self.settings_path.with_extension("json.new");
+        fs::write(&draft, json)
+            .and_then(|()| fs::rename(&draft, &self.settings_path))
             .map_err(|e| format!("Failed writing settings file: {e}"))
     }
 

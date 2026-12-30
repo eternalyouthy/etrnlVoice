@@ -5,8 +5,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{ErrorKind, Sample, SampleFormat, StreamConfig};
-use ringbuf::{HeapCons, HeapRb};
+use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
+use ringbuf::{HeapCons, HeapProd, HeapRb};
 use ringbuf::traits::{Consumer, Producer, Split};
 
 pub const LEVEL_BANDS: usize = 9;
@@ -102,35 +102,44 @@ fn pick_device(preferred: Option<&str>) -> Option<cpal::Device> {
     host.default_input_device()
 }
 
-pub fn resample_into(input: &[f32], src_rate: u32, dst_rate: u32, out: &mut Vec<f32>) {
-    out.clear();
-    if input.is_empty() {
-        return;
+/// Resamples sound that arrives in pieces of any length, without a seam between them.
+struct Resampler {
+    /// Input samples per output sample.
+    step: f64,
+    /// Input that the next output samples still need.
+    rest: Vec<f32>,
+    /// Where in `rest` the next output sample lies.
+    pos: f64,
+}
+
+impl Resampler {
+    fn new(src_rate: u32, dst_rate: u32) -> Self {
+        Self { step: src_rate as f64 / dst_rate as f64, rest: Vec::new(), pos: 0.0 }
     }
-    if src_rate == dst_rate {
-        out.extend_from_slice(input);
-        return;
-    }
-    // Fast exact 3:1 average for the most common 48 kHz -> 16 kHz microphone path.
-    if src_rate == dst_rate * 3 {
-        let n = input.len() / 3;
-        out.reserve(n);
-        for chunk in input.chunks_exact(3) {
-            out.push((chunk[0] + chunk[1] + chunk[2]) * (1.0 / 3.0));
+
+    fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        out.clear();
+        if self.step == 1.0 {
+            out.extend_from_slice(input);
+            return;
         }
-        return;
-    }
-    let ratio = src_rate as f64 / dst_rate as f64;
-    let out_len = ((input.len() as f64) / ratio).round().max(1.0) as usize;
-    out.reserve(out_len);
-    let last = input.len() - 1;
-    for i in 0..out_len {
-        let pos = i as f64 * ratio;
-        let idx = pos.floor() as usize;
-        let frac = (pos - idx as f64) as f32;
-        let a = input[idx.min(last)];
-        let b = input[(idx + 1).min(last)];
-        out.push(a + (b - a) * frac);
+        self.rest.extend_from_slice(input);
+        let used = if self.step == 3.0 {
+            // Exact 3:1 average for the most common 48 kHz -> 16 kHz microphone path.
+            out.extend(self.rest.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)));
+            out.len() * 3
+        } else {
+            while (self.pos as usize) + 1 < self.rest.len() {
+                let i = self.pos as usize;
+                let (a, b) = (self.rest[i], self.rest[i + 1]);
+                out.push(a + (b - a) * self.pos.fract() as f32);
+                self.pos += self.step;
+            }
+            let used = (self.pos as usize).min(self.rest.len());
+            self.pos -= used as f64;
+            used
+        };
+        self.rest.drain(..used);
     }
 }
 
@@ -281,11 +290,37 @@ fn ends_stream(kind: ErrorKind) -> bool {
     !matches!(kind, ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied)
 }
 
+/// Mixes what the microphone delivers down to mono and hands it to `samples`.
+fn build_stream<T>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    mut samples: HeapProd<f32>,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
+) -> Result<cpal::Stream, String>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let channels = config.channels.max(1) as usize;
+    let on_data = move |data: &[T], _: &cpal::InputCallbackInfo| {
+        for frame in data.chunks_exact(channels) {
+            let mono = frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / channels as f32;
+            // A single NaN from a driver would stay in the filters for good.
+            let mono = if mono.is_finite() { mono.clamp(-1.0, 1.0) } else { 0.0 };
+            let _ = samples.try_push(mono);
+        }
+    };
+    device
+        .build_input_stream(config, on_data, on_error, None)
+        .map_err(|e| format!("Failed opening mic stream: {e}"))
+}
+
 /// An open microphone.
 struct MicStream {
     _stream: cpal::Stream,
     samples: HeapCons<f32>,
     sample_rate: u32,
+    resampler: Resampler,
     /// Set once the stream has died and has to be opened again.
     lost: Arc<AtomicBool>,
 }
@@ -298,13 +333,12 @@ impl MicStream {
             .default_input_config()
             .map_err(|e| format!("Failed getting input config: {e}"))?;
         let sample_rate = supported.sample_rate();
-        let channels = supported.channels() as usize;
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.into();
 
         // ~4 seconds of lock-free ring buffer absorbs any brief thread scheduling jitter.
         let rb = HeapRb::<f32>::new(sample_rate as usize * 4);
-        let (mut prod, samples) = rb.split();
+        let (prod, samples) = rb.split();
 
         let lost = Arc::new(AtomicBool::new(false));
         let lost_cb = Arc::clone(&lost);
@@ -314,56 +348,14 @@ impl MicStream {
             }
         };
 
-        let inv_ch = 1.0 / channels.max(1) as f32;
         let stream = match sample_format {
-            SampleFormat::F32 => device
-                .build_input_stream(
-                    config,
-                    move |data: &[f32], _| {
-                        for frame in data.chunks_exact(channels) {
-                            let mut sum = 0.0_f32;
-                            for &s in frame {
-                                sum += s;
-                            }
-                            let _ = prod.try_push((sum * inv_ch).clamp(-1.0, 1.0));
-                        }
-                    },
-                    err_fn,
-                    None,
-                )
-                .map_err(|e| format!("Failed opening f32 mic stream: {e}"))?,
-            SampleFormat::I16 => device
-                .build_input_stream(
-                    config,
-                    move |data: &[i16], _| {
-                        for frame in data.chunks_exact(channels) {
-                            let mut sum = 0.0_f32;
-                            for s in frame {
-                                sum += s.to_sample::<f32>();
-                            }
-                            let _ = prod.try_push((sum * inv_ch).clamp(-1.0, 1.0));
-                        }
-                    },
-                    err_fn,
-                    None,
-                )
-                .map_err(|e| format!("Failed opening i16 mic stream: {e}"))?,
-            SampleFormat::U16 => device
-                .build_input_stream(
-                    config,
-                    move |data: &[u16], _| {
-                        for frame in data.chunks_exact(channels) {
-                            let mut sum = 0.0_f32;
-                            for s in frame {
-                                sum += s.to_sample::<f32>();
-                            }
-                            let _ = prod.try_push((sum * inv_ch).clamp(-1.0, 1.0));
-                        }
-                    },
-                    err_fn,
-                    None,
-                )
-                .map_err(|e| format!("Failed opening u16 mic stream: {e}"))?,
+            SampleFormat::F32 => build_stream::<f32>(&device, config, prod, err_fn)?,
+            SampleFormat::F64 => build_stream::<f64>(&device, config, prod, err_fn)?,
+            SampleFormat::U8 => build_stream::<u8>(&device, config, prod, err_fn)?,
+            SampleFormat::I16 => build_stream::<i16>(&device, config, prod, err_fn)?,
+            SampleFormat::U16 => build_stream::<u16>(&device, config, prod, err_fn)?,
+            SampleFormat::I24 => build_stream::<cpal::I24>(&device, config, prod, err_fn)?,
+            SampleFormat::I32 => build_stream::<i32>(&device, config, prod, err_fn)?,
             other => return Err(format!("Unsupported mic sample format: {other:?}")),
         };
 
@@ -371,7 +363,8 @@ impl MicStream {
             .play()
             .map_err(|e| format!("Failed starting mic stream: {e}"))?;
 
-        Ok(Self { _stream: stream, samples, sample_rate, lost })
+        let resampler = Resampler::new(sample_rate, TARGET_SAMPLE_RATE);
+        Ok(Self { _stream: stream, samples, sample_rate, resampler, lost })
     }
 }
 
@@ -422,7 +415,7 @@ impl ActiveCapture {
                         raw_buf.clear();
                         raw_buf.extend(m.samples.pop_iter().take((m.sample_rate as usize / 20).max(512)));
                         if !raw_buf.is_empty() {
-                            resample_into(&raw_buf, m.sample_rate, TARGET_SAMPLE_RATE, &mut resampled);
+                            m.resampler.push(&raw_buf, &mut resampled);
                             if !resampled.is_empty() {
                                 let (bands, rms) = analyzer.update(&resampled);
                                 levels_w.set(&bands, rms);
@@ -490,11 +483,35 @@ mod tests {
     fn resamples_48k_to_16k_exact() {
         let input: Vec<f32> = vec![0.3, 0.3, 0.3, 0.6, 0.6, 0.6, -0.3, 0.0, 0.3];
         let mut out = Vec::new();
-        resample_into(&input, 48_000, 16_000, &mut out);
+        Resampler::new(48_000, 16_000).push(&input, &mut out);
         assert_eq!(out.len(), 3);
         assert!((out[0] - 0.3).abs() < 1e-5);
         assert!((out[1] - 0.6).abs() < 1e-5);
         assert!(out[2].abs() < 1e-5);
+    }
+
+    #[test]
+    fn resampling_in_pieces_leaves_no_seams() {
+        for rate in [8_000, 44_100, 48_000, 96_000] {
+            let input: Vec<f32> = (0..rate).map(|i| (TAU * 200.0 * i as f32 / rate as f32).sin()).collect();
+            let mut whole = Vec::new();
+            Resampler::new(rate, 16_000).push(&input, &mut whole);
+            assert!(whole.len().abs_diff(16_000) <= 2, "{rate} Hz: {}", whole.len());
+
+            let (mut resampler, mut pieces, mut out) = (Resampler::new(rate, 16_000), Vec::new(), Vec::new());
+            let mut rest = &input[..];
+            for len in [1, 2, 478, 7, 512].into_iter().cycle() {
+                let (piece, after) = rest.split_at(len.min(rest.len()));
+                resampler.push(piece, &mut out);
+                pieces.extend_from_slice(&out);
+                rest = after;
+                if rest.is_empty() {
+                    break;
+                }
+            }
+            assert_eq!(pieces.len(), whole.len(), "{rate} Hz");
+            assert!(pieces.iter().zip(&whole).all(|(a, b)| (a - b).abs() < 1e-3), "{rate} Hz");
+        }
     }
 
     #[test]

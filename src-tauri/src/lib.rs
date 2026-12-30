@@ -232,7 +232,11 @@ fn build_tray(
 
 pub fn run() {
     let start_minimized = std::env::args().any(|a| a == "--minimized");
-    let instance = single_instance::take_over();
+    // Two copies would both answer the hotkey and paste everything twice.
+    let Some(instance) = single_instance::take_over() else {
+        eprintln!("Another copy of etrnlVoice is running and does not quit");
+        std::process::exit(1);
+    };
     let engine = match EtrnlEngine::start() {
         Ok(e) => e,
         Err(err) => {
@@ -265,15 +269,13 @@ pub fn run() {
             let (cleanup_item, lang_items) =
                 build_tray(&handle, &engine, &quitting)?;
 
-            if let Some(instance) = instance {
-                let (app, engine, quitting) =
-                    (handle.clone(), Arc::clone(&engine), Arc::clone(&quitting));
-                instance.on_replaced(move || {
-                    quitting.store(true, Ordering::SeqCst);
-                    engine.shutdown();
-                    app.exit(0);
-                });
-            }
+            let (app_quit, eng_quit, quit_flag) =
+                (handle.clone(), Arc::clone(&engine), Arc::clone(&quitting));
+            instance.on_replaced(move || {
+                quit_flag.store(true, Ordering::SeqCst);
+                eng_quit.shutdown();
+                app_quit.exit(0);
+            });
 
             let h_snap = handle.clone();
             let shown_hotkey = Mutex::new(engine.snapshot().hotkey_keys);
@@ -282,13 +284,14 @@ pub fn run() {
                 for (item, (lang, ..)) in lang_items.iter().zip(LANGUAGES) {
                     let _ = item.set_checked(snap.settings.language == lang);
                 }
-                if let Ok(mut shown) = shown_hotkey.lock()
-                    && *shown != snap.hotkey_keys
-                {
-                    *shown = snap.hotkey_keys.clone();
-                    if let Some(tray) = h_snap.tray_by_id(TRAY_ID) {
-                        let _ = tray.set_tooltip(Some(tray_tooltip(&shown)));
-                    }
+                let new_hotkey = shown_hotkey.lock().is_ok_and(|mut shown| {
+                    let changed = *shown != snap.hotkey_keys;
+                    shown.clone_from(&snap.hotkey_keys);
+                    changed
+                });
+                // Without the lock: this waits for the main thread, which may run this listener too.
+                if new_hotkey && let Some(tray) = h_snap.tray_by_id(TRAY_ID) {
+                    let _ = tray.set_tooltip(Some(tray_tooltip(&snap.hotkey_keys)));
                 }
                 if h_snap.get_webview_window(WINDOW_LABEL).is_some() {
                     let _ = h_snap.emit("engine-snapshot", &snap);

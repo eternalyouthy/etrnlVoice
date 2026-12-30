@@ -1,4 +1,4 @@
-use std::net::TcpListener;
+use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -78,16 +78,41 @@ struct Inner {
     restarts: u32,
 }
 
+struct Listener {
+    /// Called under the lock, so that statuses arrive in order. It must not wait for anything.
+    store: Box<dyn Fn(CleanupServerStatus) + Send + Sync>,
+    /// Called without the lock: it may wait for the main thread, which may be waiting for the lock.
+    changed: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Inner {
+    fn set_status(&mut self, status: CleanupServerStatus, listener: &Listener) {
+        self.status = status;
+        (listener.store)(status);
+    }
+
+    fn kill_child(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    fn child_exited(&mut self) -> bool {
+        self.child.as_mut().is_none_or(|c| c.try_wait().ok().flatten().is_some())
+    }
+}
+
 pub struct LlamaSupervisor {
     inner: Arc<Mutex<Inner>>,
     job: Arc<Option<JobGuard>>,
     bin_path: PathBuf,
     model_path: PathBuf,
-    host: String,
+    host: IpAddr,
     preferred_port: u16,
     ctx_size: u32,
     configured_gpu_layers: u32,
-    on_status: Arc<dyn Fn(CleanupServerStatus) + Send + Sync>,
+    listener: Arc<Listener>,
 }
 
 fn random_api_key() -> String {
@@ -102,7 +127,7 @@ fn random_api_key() -> String {
     hex
 }
 
-fn pick_port(host: &str, preferred: u16) -> Result<u16, String> {
+fn pick_port(host: IpAddr, preferred: u16) -> Result<u16, String> {
     if preferred != 0 {
         return Ok(preferred);
     }
@@ -116,9 +141,11 @@ fn pick_port(host: &str, preferred: u16) -> Result<u16, String> {
 }
 
 impl LlamaSupervisor {
+    /// `store` keeps each new status and returns at once; `changed` then tells everyone.
     pub fn new(
         cfg: &RuntimeConfig,
-        on_status: impl Fn(CleanupServerStatus) + Send + Sync + 'static,
+        store: impl Fn(CleanupServerStatus) + Send + Sync + 'static,
+        changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -133,11 +160,11 @@ impl LlamaSupervisor {
             job: Arc::new(JobGuard::create()),
             bin_path: cfg.llama_bin_path.clone(),
             model_path: cfg.cleanup_model_path.clone(),
-            host: cfg.llama_host.clone(),
+            host: cfg.llama_host,
             preferred_port: cfg.llama_port,
             ctx_size: cfg.llama_ctx,
             configured_gpu_layers: cfg.gpu_layers,
-            on_status: Arc::new(on_status),
+            listener: Arc::new(Listener { store: Box::new(store), changed: Box::new(changed) }),
         }
     }
 
@@ -159,27 +186,14 @@ impl LlamaSupervisor {
     }
 
     pub fn apply(&self, enabled: bool, compute: CleanupCompute) {
-        let should_spawn = {
+        let spawn = {
             let mut g = match self.inner.lock() {
                 Ok(g) => g,
                 Err(_) => return,
             };
 
-            if !enabled {
-                g.desired_enabled = false;
-                g.generation = g.generation.wrapping_add(1);
-                g.endpoint = None;
-                g.status = CleanupServerStatus::Disabled;
-                g.restarts = 0;
-                if let Some(mut c) = g.child.take() {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
-                (self.on_status)(CleanupServerStatus::Disabled);
-                return;
-            }
-
-            if g.desired_enabled
+            if enabled
+                && g.desired_enabled
                 && g.desired_compute == compute
                 && matches!(
                     g.status,
@@ -191,63 +205,78 @@ impl LlamaSupervisor {
                 return;
             }
 
-            g.desired_enabled = true;
-            g.desired_compute = compute;
+            g.desired_enabled = enabled;
+            if enabled {
+                g.desired_compute = compute;
+            }
             g.generation = g.generation.wrapping_add(1);
             g.endpoint = None;
             g.restarts = 0;
-            if let Some(mut c) = g.child.take() {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
+            g.kill_child();
 
-            if !self.bin_path.is_file() || !self.model_path.is_file() {
-                g.status = CleanupServerStatus::Unavailable;
-                (self.on_status)(CleanupServerStatus::Unavailable);
-                return;
-            }
-
-            g.status = CleanupServerStatus::Starting;
-            (self.on_status)(CleanupServerStatus::Starting);
-            g.generation
+            let status = if !enabled {
+                CleanupServerStatus::Disabled
+            } else if self.bin_path.is_file() && self.model_path.is_file() {
+                CleanupServerStatus::Starting
+            } else {
+                CleanupServerStatus::Unavailable
+            };
+            g.set_status(status, &self.listener);
+            (status == CleanupServerStatus::Starting).then_some(g.generation)
         };
 
-        self.spawn_instance(should_spawn, compute);
+        (self.listener.changed)();
+        if let Some(generation) = spawn {
+            self.spawn_instance(generation, compute);
+        }
     }
 
-    /// Notify supervisor that a live cleanup request failed; checks if child crashed.
-    pub fn check_health_and_maybe_restart(&self) {
-        let restart_info = {
+    /// Call when a cleanup request failed: starts the server again if it has crashed.
+    pub fn check_health_and_maybe_restart(self: &Arc<Self>) {
+        let this = Arc::clone(self);
+        let _ = thread::Builder::new().name("etrnl-llama-check".into()).spawn(move || {
+            // Requests fail a moment before a crashing process is gone.
+            for _ in 0..20 {
+                if this.restart_if_crashed() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+    }
+
+    /// Returns whether there is nothing left to wait for.
+    fn restart_if_crashed(&self) -> bool {
+        let restart = {
             let mut g = match self.inner.lock() {
                 Ok(g) => g,
-                Err(_) => return,
+                Err(_) => return true,
             };
-            if !g.desired_enabled {
-                return;
+            // Any other status means a new server is on its way, or none is wanted.
+            if g.status != CleanupServerStatus::Ready {
+                return true;
             }
-            let exited = g
-                .child
-                .as_mut()
-                .map(|c| c.try_wait().ok().flatten().is_some())
-                .unwrap_or(true);
-            if !exited {
-                return;
+            if !g.child_exited() {
+                return false;
             }
             g.child = None;
             g.endpoint = None;
             if g.restarts >= MAX_RESTARTS {
-                g.status = CleanupServerStatus::Unavailable;
-                (self.on_status)(CleanupServerStatus::Unavailable);
-                return;
+                g.set_status(CleanupServerStatus::Unavailable, &self.listener);
+                None
+            } else {
+                g.restarts += 1;
+                g.generation = g.generation.wrapping_add(1);
+                g.set_status(CleanupServerStatus::Starting, &self.listener);
+                Some((g.generation, g.desired_compute))
             }
-            g.restarts += 1;
-            g.generation = g.generation.wrapping_add(1);
-            g.status = CleanupServerStatus::Starting;
-            (self.on_status)(CleanupServerStatus::Starting);
-            (g.generation, g.desired_compute)
         };
 
-        self.spawn_instance(restart_info.0, restart_info.1);
+        (self.listener.changed)();
+        if let Some((generation, compute)) = restart {
+            self.spawn_instance(generation, compute);
+        }
+        true
     }
 
     fn spawn_instance(&self, generation: u64, compute: CleanupCompute) {
@@ -255,24 +284,24 @@ impl LlamaSupervisor {
         let job = Arc::clone(&self.job);
         let bin_path = self.bin_path.clone();
         let model_path = self.model_path.clone();
-        let host = self.host.clone();
+        let host = self.host;
         let preferred_port = self.preferred_port;
         let ctx_size = self.ctx_size;
         let gpu_layers = compute.gpu_layers(self.configured_gpu_layers);
-        let on_status = Arc::clone(&self.on_status);
+        let listener = Arc::clone(&self.listener);
 
         let _ = thread::Builder::new()
             .name("etrnl-llama-sup".into())
             .spawn(move || {
-                let port = match pick_port(&host, preferred_port) {
-                    Ok(p) => p,
-                    Err(_) => {
-                        set_status_if_gen(&inner, generation, CleanupServerStatus::Unavailable, &on_status);
-                        return;
-                    }
+                let give_up = || {
+                    set_status_if_gen(&inner, generation, CleanupServerStatus::Unavailable, &listener)
+                };
+                let Ok(port) = pick_port(host, preferred_port) else {
+                    give_up();
+                    return;
                 };
                 let api_key = random_api_key();
-                let base_url = format!("http://{host}:{port}");
+                let base_url = format!("http://{}", SocketAddr::new(host, port));
                 let work_dir = bin_path.parent().map(PathBuf::from);
 
                 let mut cmd = Command::new(&bin_path);
@@ -283,7 +312,7 @@ impl LlamaSupervisor {
                     "-m",
                     &model_path.to_string_lossy(),
                     "--host",
-                    &host,
+                    &host.to_string(),
                     "--port",
                     &port.to_string(),
                     "--api-key",
@@ -301,12 +330,9 @@ impl LlamaSupervisor {
                 .stderr(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW);
 
-                let child = match cmd.spawn() {
-                    Ok(c) => c,
-                    Err(_) => {
-                        set_status_if_gen(&inner, generation, CleanupServerStatus::Unavailable, &on_status);
-                        return;
-                    }
+                let Ok(child) = cmd.spawn() else {
+                    give_up();
+                    return;
                 };
 
                 if let Some(ref j) = *job {
@@ -344,13 +370,8 @@ impl LlamaSupervisor {
                         if g.generation != generation {
                             return;
                         }
-                        if let Some(ref mut c) = g.child {
-                            if c.try_wait().ok().flatten().is_some() {
-                                g.child = None;
-                                g.status = CleanupServerStatus::Unavailable;
-                                on_status(CleanupServerStatus::Unavailable);
-                                return;
-                            }
+                        if g.child_exited() {
+                            break;
                         }
                     }
 
@@ -369,25 +390,14 @@ impl LlamaSupervisor {
                 }
 
                 if !healthy {
-                    let mut g = match inner.lock() {
-                        Ok(g) => g,
-                        Err(_) => return,
-                    };
-                    if g.generation == generation {
-                        if let Some(mut c) = g.child.take() {
-                            let _ = c.kill();
-                            let _ = c.wait();
-                        }
-                        g.status = CleanupServerStatus::Unavailable;
-                        on_status(CleanupServerStatus::Unavailable);
-                    }
+                    give_up();
                     return;
                 }
 
                 // Pre-warm Vulkan shaders with one short and one longer prompt so the user
                 // never experiences first-dictation shader compilation spikes.
                 if gpu_layers > 0 {
-                    set_status_if_gen(&inner, generation, CleanupServerStatus::WarmingUp, &on_status);
+                    set_status_if_gen(&inner, generation, CleanupServerStatus::WarmingUp, &listener);
                     let warm_agent: ureq::Agent = ureq::Agent::config_builder()
                         .timeout_global(Some(Duration::from_secs(20)))
                         .build()
@@ -417,21 +427,29 @@ impl LlamaSupervisor {
                     }
                 }
 
-                let mut g = match inner.lock() {
-                    Ok(g) => g,
-                    Err(_) => return,
-                };
-                if g.generation != generation {
-                    return;
+                {
+                    let mut g = match inner.lock() {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                    if g.generation != generation {
+                        return;
+                    }
+                    // Compiling shaders is where a bad driver or too little memory shows.
+                    if g.child_exited() {
+                        drop(g);
+                        give_up();
+                        return;
+                    }
+                    g.endpoint = Some(ServerEndpoint {
+                        base_url,
+                        api_key,
+                        gpu_layers,
+                    });
+                    g.restarts = 0;
+                    g.set_status(CleanupServerStatus::Ready, &listener);
                 }
-                g.endpoint = Some(ServerEndpoint {
-                    base_url,
-                    api_key,
-                    gpu_layers,
-                });
-                g.status = CleanupServerStatus::Ready;
-                g.restarts = 0;
-                on_status(CleanupServerStatus::Ready);
+                (listener.changed)();
             });
     }
 
@@ -454,12 +472,16 @@ fn set_status_if_gen(
     inner: &Arc<Mutex<Inner>>,
     generation: u64,
     status: CleanupServerStatus,
-    on_status: &Arc<dyn Fn(CleanupServerStatus) + Send + Sync>,
+    listener: &Listener,
 ) {
-    if let Ok(mut g) = inner.lock() {
-        if g.generation == generation {
-            g.status = status;
-            on_status(status);
+    match inner.lock() {
+        Ok(mut g) if g.generation == generation => {
+            if status == CleanupServerStatus::Unavailable {
+                g.kill_child();
+            }
+            g.set_status(status, listener);
         }
+        _ => return,
     }
+    (listener.changed)();
 }

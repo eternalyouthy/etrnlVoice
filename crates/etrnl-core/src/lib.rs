@@ -24,7 +24,7 @@ use crate::asr::AsrWorker;
 use crate::audio::{ActiveCapture, LEVEL_BANDS, SharedLevels, list_input_devices};
 use crate::cleanup::CleanupClient;
 use crate::config::RuntimeConfig;
-use crate::hotkey::{Hotkey, HotkeyEvent, HotkeyListener};
+use crate::hotkey::{Hotkey, HotkeyEvent, HotkeyListener, catch_up};
 use crate::insert::{capture_foreground_target, insert_text};
 use crate::overlay::{Accent, OverlayController, OverlayMode};
 use crate::state::{
@@ -112,7 +112,10 @@ pub struct EtrnlEngine {
     target_window: Arc<Mutex<(isize, String)>>,
     snapshot_cb: Arc<Mutex<Option<SnapshotListener>>>,
     levels_cb: Arc<Mutex<Option<LevelsListener>>>,
-    stop_level_pump: Arc<AtomicBool>,
+    /// Tells the running level pump, if any, to stop. Each pump has its own flag.
+    level_pump: Mutex<Option<Arc<AtomicBool>>>,
+    /// Held while settings are read, changed and saved, so that no change gets lost.
+    changing_settings: Mutex<()>,
     models_found: bool,
     llama_found: bool,
 }
@@ -156,15 +159,19 @@ impl EtrnlEngine {
             last_dictation: None,
         }));
 
+        let mutable_status = Arc::clone(&mutable);
         let mutable_sup = Arc::clone(&mutable);
         let snap_cb_sup = Arc::clone(&snapshot_cb);
         let cfg_clone = cfg.clone();
-        let supervisor = Arc::new(LlamaSupervisor::new(&cfg, move |status| {
-            if let Ok(mut g) = mutable_sup.lock() {
-                g.cleanup_status = status;
-            }
-            emit_snapshot(&mutable_sup, &snap_cb_sup, &cfg_clone, models_found, llama_found);
-        }));
+        let supervisor = Arc::new(LlamaSupervisor::new(
+            &cfg,
+            move |status| {
+                if let Ok(mut g) = mutable_status.lock() {
+                    g.cleanup_status = status;
+                }
+            },
+            move || emit_snapshot(&mutable_sup, &snap_cb_sup, &cfg_clone, models_found, llama_found),
+        ));
 
         let engine = Arc::new(Self {
             cfg: cfg.clone(),
@@ -180,7 +187,8 @@ impl EtrnlEngine {
             target_window: Arc::new(Mutex::new((0, String::new()))),
             snapshot_cb,
             levels_cb,
-            stop_level_pump: Arc::new(AtomicBool::new(false)),
+            level_pump: Mutex::new(None),
+            changing_settings: Mutex::new(()),
             models_found,
             llama_found,
         });
@@ -231,27 +239,36 @@ impl EtrnlEngine {
             .name("etrnl-events".into())
             .spawn(move || {
                 while let Ok(ev) = hk_rx.recv() {
-                    match ev {
-                        HotkeyEvent::Start => eng_ev.handle_start(),
-                        HotkeyEvent::Stop => eng_ev.handle_stop(),
-                        HotkeyEvent::Cancel => eng_ev.handle_cancel(),
-                        HotkeyEvent::Choosing(keys) => eng_ev.show_hotkey_choice(Some(keys)),
-                        HotkeyEvent::Chosen(keys) => {
-                            eng_ev.show_hotkey_choice(Some(keys));
-                            let mut s = eng_ev.snapshot().settings;
-                            s.hotkey = keys;
-                            if let Err(e) = eng_ev.update_settings(s) {
-                                eprintln!("Failed saving hotkey: {e}");
-                            }
-                            eng_ev.show_hotkey_choice(None);
+                    eng_ev.handle_event(ev);
+                    if ev == HotkeyEvent::Stop {
+                        // Finishing takes a while, and the hotkey may have been pressed meanwhile.
+                        let mode = eng_ev.snapshot().settings.hotkey_mode;
+                        for ev in catch_up(hk_rx.try_iter(), mode) {
+                            eng_ev.handle_event(ev);
                         }
-                        HotkeyEvent::ChoiceCancelled => eng_ev.show_hotkey_choice(None),
                     }
                 }
             })
             .map_err(|e| format!("Failed spawning event loop thread: {e}"))?;
 
         Ok(engine)
+    }
+
+    fn handle_event(&self, ev: HotkeyEvent) {
+        match ev {
+            HotkeyEvent::Start => self.handle_start(),
+            HotkeyEvent::Stop => self.handle_stop(),
+            HotkeyEvent::Cancel => self.handle_cancel(),
+            HotkeyEvent::Choosing(keys) => self.show_hotkey_choice(Some(keys)),
+            HotkeyEvent::Chosen(keys) => {
+                self.show_hotkey_choice(Some(keys));
+                if let Err(e) = self.change_settings(|s| s.hotkey = keys) {
+                    eprintln!("Failed saving hotkey: {e}");
+                }
+                self.show_hotkey_choice(None);
+            }
+            HotkeyEvent::ChoiceCancelled => self.show_hotkey_choice(None),
+        }
     }
 
     pub fn set_snapshot_listener(&self, cb: SnapshotListener) {
@@ -294,7 +311,7 @@ impl EtrnlEngine {
 
     /// While active, the keys the user presses become the new hotkey instead of being typed.
     pub fn choose_hotkey(&self, active: bool) {
-        let busy = self.mutable.lock().map(|g| g.state == AppState::Recording).unwrap_or(true);
+        let busy = self.mutable.lock().map(|g| g.state != AppState::Idle).unwrap_or(true);
         let active = active && !busy;
         if let Ok(hk) = self.hotkey.lock() {
             if let Some(ref l) = *hk {
@@ -317,10 +334,10 @@ impl EtrnlEngine {
     }
 
     fn start_level_pump(&self) {
-        self.stop_level_pump.store(false, Ordering::Release);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.replace_level_pump(Some(Arc::clone(&stop)));
         let levels = self.levels.clone();
         let cb_slot = Arc::clone(&self.levels_cb);
-        let stop = Arc::clone(&self.stop_level_pump);
         let _ = thread::Builder::new()
             .name("etrnl-levels".into())
             .spawn(move || {
@@ -338,7 +355,15 @@ impl EtrnlEngine {
     }
 
     fn stop_level_pump(&self) {
-        self.stop_level_pump.store(true, Ordering::Release);
+        self.replace_level_pump(None);
+    }
+
+    fn replace_level_pump(&self, next: Option<Arc<AtomicBool>>) {
+        if let Ok(mut pump) = self.level_pump.lock() {
+            if let Some(stop) = std::mem::replace(&mut *pump, next) {
+                stop.store(true, Ordering::Release);
+            }
+        }
     }
 
     pub fn refresh_microphones(&self) -> AppSnapshot {
@@ -366,42 +391,67 @@ impl EtrnlEngine {
             return Ok(self.snapshot());
         }
 
-        let (state, preferred_mic) = {
+        let (busy, preferred_mic) = {
             let g = self.mutable.lock().map_err(|_| "State poisoned")?;
-            (g.state, g.settings.microphone.clone())
+            (g.state != AppState::Idle || g.mic_test_active, g.settings.microphone.clone())
         };
-        if state != AppState::Idle {
+        if busy {
             return Ok(self.snapshot());
         }
 
-        let cap = ActiveCapture::start(preferred_mic.as_deref(), self.levels.clone(), |_| {})?;
+        let cap = match ActiveCapture::start(preferred_mic.as_deref(), self.levels.clone(), |_| {}) {
+            Ok(cap) => cap,
+            Err(e) => {
+                self.set_notice(Some(e));
+                self.notify_snapshot();
+                return Ok(self.snapshot());
+            }
+        };
         if let Ok(mut g) = self.mic_test_capture.lock() {
             *g = Some(cap);
         }
         if let Ok(mut g) = self.mutable.lock() {
             g.mic_test_active = true;
-            g.notice = None;
         }
+        self.set_notice(None);
         self.start_level_pump();
         self.notify_snapshot();
         Ok(self.snapshot())
     }
 
-    pub fn update_settings(&self, mut next: UserSettings) -> Result<AppSnapshot, String> {
+    /// Shows a problem in the window. Until recognition works, only what keeps it from working
+    /// is shown there.
+    fn set_notice(&self, notice: Option<String>) {
+        if let Ok(mut g) = self.mutable.lock() {
+            if g.asr_ready {
+                g.notice = notice;
+            }
+        }
+    }
+
+    pub fn update_settings(&self, next: UserSettings) -> Result<AppSnapshot, String> {
+        self.change_settings(|s| *s = next)
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&mut UserSettings)) -> Result<AppSnapshot, String> {
+        let changing = self.changing_settings.lock().map_err(|_| "Settings lock poisoned")?;
         let prev = self
             .mutable
             .lock()
             .map_err(|_| "State poisoned")?
             .settings
             .clone();
+        let mut next = prev.clone();
+        change(&mut next);
 
         if next.launch_on_startup != prev.launch_on_startup {
             autostart::set_enabled(next.launch_on_startup)?;
             next.launch_on_startup = autostart::is_enabled();
         }
 
-        // Off is easy to forget after dictating in a language that did not need it.
-        if next.language != prev.language {
+        // Off is easy to forget after dictating in a language that did not need it. Polish is one:
+        // cleanup does not support it, so the server would only take up memory.
+        if next.language != prev.language && next.language != LanguageSetting::Pl {
             next.cleanup_enabled = true;
         }
 
@@ -428,13 +478,21 @@ impl EtrnlEngine {
             || next.cleanup_compute != prev.cleanup_compute;
 
         self.cfg.save_user_settings(&next)?;
+        let mut testing_mic = false;
         if let Ok(mut g) = self.mutable.lock() {
             g.settings = next.clone();
+            testing_mic = g.mic_test_active;
         }
+        // Listeners may wait for the main thread, which may be waiting to change a setting.
+        drop(changing);
 
         if restart_llama {
             self.supervisor
                 .apply(next.cleanup_enabled, next.cleanup_compute);
+        }
+        if testing_mic && next.microphone != prev.microphone {
+            self.set_mic_test(false)?;
+            self.set_mic_test(true)?;
         }
 
         self.notify_snapshot();
@@ -442,46 +500,37 @@ impl EtrnlEngine {
     }
 
     pub fn set_language(&self, lang: LanguageSetting) {
-        let mut s = self.snapshot().settings;
-        s.language = lang;
-        let _ = self.update_settings(s);
+        let _ = self.change_settings(|s| s.language = lang);
     }
 
     pub fn set_cleanup_enabled(&self, enabled: bool) {
-        let mut s = self.snapshot().settings;
-        s.cleanup_enabled = enabled;
-        let _ = self.update_settings(s);
+        let _ = self.change_settings(|s| s.cleanup_enabled = enabled);
     }
 
     pub fn set_cleanup_compute(&self, compute: CleanupCompute) {
-        let mut s = self.snapshot().settings;
-        s.cleanup_compute = compute;
-        let _ = self.update_settings(s);
+        let _ = self.change_settings(|s| s.cleanup_compute = compute);
     }
 
     pub fn set_hotkey_mode(&self, mode: HotkeyMode) {
-        let mut s = self.snapshot().settings;
-        s.hotkey_mode = mode;
-        let _ = self.update_settings(s);
+        let _ = self.change_settings(|s| s.hotkey_mode = mode);
     }
 
     pub fn set_overlay_position(&self, pos: OverlayPosition) {
-        let mut s = self.snapshot().settings;
-        s.overlay_position = pos;
-        let _ = self.update_settings(s);
+        let _ = self.change_settings(|s| s.overlay_position = pos);
     }
 
     fn handle_start(&self) {
-        let (state, asr_ready, settings) = match self.mutable.lock() {
-            Ok(g) => (g.state, g.asr_ready, g.settings.clone()),
+        let (state, asr_ready, failed, settings) = match self.mutable.lock() {
+            Ok(g) => (g.state, g.asr_ready, g.notice.is_some(), g.settings.clone()),
             Err(_) => return,
         };
         if state != AppState::Idle {
             return;
         }
         if !asr_ready {
-            self.overlay
-                .set_mode(OverlayMode::Notice("Model loading...".to_string()));
+
+            let text = if failed { "Speech model error" } else { "Model loading..." };
+            self.overlay.set_mode(OverlayMode::Notice(text.to_string()));
             return;
         }
 
@@ -537,9 +586,7 @@ impl EtrnlEngine {
                         worker.cancel();
                     }
                 }
-                if let Ok(mut g) = self.mutable.lock() {
-                    g.notice = Some("No microphone available".to_string());
-                }
+                self.set_notice(Some("No microphone available".to_string()));
                 self.overlay
                     .set_mode(OverlayMode::Notice("No microphone".to_string()));
                 self.notify_snapshot();
@@ -716,6 +763,7 @@ impl EtrnlEngine {
     }
 
     pub fn shutdown(&self) {
+        self.overlay.set_mode(OverlayMode::Hidden);
         self.stop_level_pump();
         if let Ok(mut g) = self.capture.lock() {
             if let Some(cap) = g.take() {
@@ -773,9 +821,10 @@ fn emit_snapshot(
     llama_found: bool,
 ) {
     let snap = build_snapshot(mutable, cfg, models_found, llama_found);
-    if let Ok(g) = cb_slot.lock() {
-        if let Some(ref cb) = *g {
-            cb(snap);
-        }
+    // Not called under the lock: updating the tray waits for the main thread, which may be about
+    // to emit a snapshot itself.
+    let cb = cb_slot.lock().ok().and_then(|g| g.clone());
+    if let Some(cb) = cb {
+        cb(snap);
     }
 }

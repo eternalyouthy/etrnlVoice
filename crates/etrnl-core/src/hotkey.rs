@@ -170,6 +170,7 @@ impl KeyLogic {
 
         if self.choosing.as_ref().is_some_and(|c| now > c.0) {
             self.choosing = None;
+            return Verdict { event: Some(HotkeyEvent::ChoiceCancelled), ..pass };
         }
         if let Some((_, held)) = &mut self.choosing {
             let held_mods = |held: &[u16]| held.iter().filter_map(|&k| modifier_bit(k)).fold(0, |a, b| a | b);
@@ -395,12 +396,9 @@ impl HotkeyListener {
     }
 
     pub fn set_recording_active(&self, active: bool) {
-        self.with_logic(|l| {
-            l.recording = active;
-            if !active {
-                l.combo_active = false;
-            }
-        });
+        // `combo_active` stays: the keys may be held for the next dictation already, and their
+        // release has to be reported.
+        self.with_logic(|l| l.recording = active);
     }
 }
 
@@ -419,6 +417,22 @@ impl Drop for HotkeyListener {
             *g = None;
         }
     }
+}
+
+/// What is left to do with the events that came while a dictation was being finished: a recording
+/// starts only if the keys are still held (Hold) or were pressed an odd number of times (Toggle).
+pub fn catch_up(events: impl Iterator<Item = HotkeyEvent>, mode: HotkeyMode) -> Vec<HotkeyEvent> {
+    let mut left = Vec::new();
+    let mut wanted = false;
+    for event in events {
+        match event {
+            HotkeyEvent::Start => wanted = mode == HotkeyMode::Hold || !wanted,
+            HotkeyEvent::Stop | HotkeyEvent::Cancel => wanted = false,
+            other => left.push(other),
+        }
+    }
+    left.extend(wanted.then_some(HotkeyEvent::Start));
+    left
 }
 
 pub fn wait_modifiers_released(max_ms: u64) {
@@ -542,7 +556,19 @@ mod tests {
         assert!(kb.key(VK_ESCAPE.0, false).swallow && !kb.key(A, true).swallow);
         kb.choose();
         let late = Instant::now() + CHOOSE_TIMEOUT + Duration::from_secs(1);
-        assert_eq!(kb.logic.on_key(A, true, 0, late), Verdict::default());
+        let gave_up = Verdict { event: Some(HotkeyEvent::ChoiceCancelled), ..Verdict::default() };
+        assert_eq!(kb.logic.on_key(A, true, 0, late), gave_up);
+        assert_eq!(kb.logic.on_key(A, false, 0, late), Verdict::default());
+    }
+
+    #[test]
+    fn keys_pressed_while_a_dictation_is_finished_start_nothing_by_themselves() {
+        use HotkeyEvent::{ChoiceCancelled, Start, Stop};
+        let left = |events: &[HotkeyEvent], mode| catch_up(events.iter().copied(), mode);
+        assert_eq!(left(&[Start, Stop], HotkeyMode::Hold), []);
+        assert_eq!(left(&[Start, Stop, Start], HotkeyMode::Hold), [Start]);
+        assert_eq!(left(&[Start, Start], HotkeyMode::Toggle), []);
+        assert_eq!(left(&[Start, ChoiceCancelled], HotkeyMode::Toggle), [ChoiceCancelled, Start]);
     }
 
     #[test]
