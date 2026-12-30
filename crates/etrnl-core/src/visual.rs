@@ -16,7 +16,7 @@ use crate::state::OverlayStyle;
 /// Length of every style, centred on the canvas. Logical px, like all sizes here.
 pub(crate) const FIELD_W: f32 = 484.0;
 /// Nothing the voice draws goes further than this from the middle line, halo aside.
-const REACH: f32 = 22.0;
+const REACH: f32 = 26.0;
 
 /// Value that chases its target like a critically damped spring: no overshoot and no sudden
 /// changes of speed, however jumpy the target is.
@@ -40,15 +40,14 @@ impl Spring {
 
 const STRINGS: usize = 3;
 
-/// Turns the voice into the movement of the strings. Each part of the sound has a wave of its own:
-/// low is long, high is short, so every sound bends the strings into another shape. Loudness enters
-/// in the middle and runs out to both ends, syllable after syllable.
+/// Turns the voice into the movement of the strings. The voice enters on the right and streams to
+/// the left, so the string shows what was just said. Each part of the sound has a wave of its own:
+/// low is long, high is short, so every sound bends the strings into another shape.
 #[derive(Clone, Default)]
 pub(crate) struct VoiceMotion {
     /// Per part of the sound: low, middle, high.
     springs: [Spring; TONE_PARTS],
     past: [History; TONE_PARTS],
-    phases: [f32; TONE_PARTS],
     /// Loudness a beat behind the strings, and slower still.
     pub glow: f32,
     swell: f32,
@@ -60,17 +59,18 @@ pub(crate) struct VoiceMotion {
 
 impl VoiceMotion {
     /// A listening string is never dead still.
-    const IDLE: f32 = 0.04;
-    /// Seconds a syllable takes from the middle to the ends.
-    const RUN: f32 = 0.45;
+    const IDLE: f32 = 0.03;
+    /// Seconds a sound takes from the right end to the left one.
+    const RUN: f32 = 1.7;
     /// Waves along the whole string, per part.
-    const TURNS: [f32; TONE_PARTS] = [2.1, 3.9, 7.4];
-    /// Radians per second in silence, and what full loudness adds.
-    const DRIFT: [(f32, f32); TONE_PARTS] = [(1.1, 6.0), (1.7, 10.0), (2.6, 16.0)];
+    const TURNS: [f32; TONE_PARTS] = [3.6, 6.3, 12.0];
+    /// How much of the present is felt along the whole string at once, not only where it enters.
+    const LIVE: f32 = 0.35;
 
     /// `voice` is (tone, loudness), or `None` when nothing is being recorded.
     pub fn advance(&mut self, dt: f32, voice: Option<([f32; TONE_PARTS], f32)>) {
-        let mut targets = voice.map_or([0.0; TONE_PARTS], |(tone, loudness)| tone.map(|t| t * loudness));
+        // The tone is in shares of power; their roots are the heights of the waves.
+        let mut targets = voice.map_or([0.0; TONE_PARTS], |(tone, loudness)| tone.map(|t| t.sqrt() * loudness));
         if voice.is_some() {
             targets[0] = targets[0].max(Self::IDLE);
         }
@@ -86,33 +86,33 @@ impl VoiceMotion {
         chase(&mut self.swell, loudness, 0.09, 0.25);
         self.history.advance(dt, self.quick);
         self.clock += dt;
-        let level = self.level();
-        self.glow += (level - self.glow) * (1.0 - (-dt * 7.0).exp());
-        for (phase, (rest, voiced)) in self.phases.iter_mut().zip(Self::DRIFT) {
-            *phase = (*phase + dt * (rest + voiced * level)) % TAU;
-        }
+        self.glow += (self.level() - self.glow) * (1.0 - (-dt * 7.0).exp());
     }
 
     fn level(&self) -> f32 {
-        self.springs.iter().map(|s| s.value).sum::<f32>().min(1.0)
+        self.springs.iter().map(|s| s.value * s.value).sum::<f32>().sqrt().min(1.0)
     }
 
     /// Vertical offset (logical px) of string `k` at `u` in 0..=1 along its length.
     fn offset(&self, u: f32, k: usize) -> f32 {
-        // The front string carries the whole sound, the second mostly its low part. The back one
-        // mirrors the front, so together they read as one twisting ribbon.
-        const SWING: [[f32; TONE_PARTS]; STRINGS] = [[1.0, 1.0, 0.8], [0.85, 0.5, 0.25], [-0.65, -0.85, -0.6]];
-        let x = u - 0.5;
-        let d = (x.abs() * 2.0).min(1.0);
-        let env = (1.0 - d * d).powf(1.2);
-        let lag = k as f32 * 0.45;
+        // The front string carries the whole sound, the second mostly its low part.
+        const SWING: [[f32; TONE_PARTS]; STRINGS] = [[1.0, 0.9, 0.7], [0.85, 0.5, 0.25], [0.7, 0.8, 0.5]];
+        // Far enough apart that one string is always bent while another crosses the middle line.
+        const LAG: [f32; STRINGS] = [0.0, 1.0, 2.4];
+        // Opens right where the voice enters, and settles on the way out.
+        let env = smooth((1.0 - u) / 0.13) * smooth(u / 0.4);
+        let age = (1.0 - u) * Self::RUN;
         let wave: f32 = (0..TONE_PARTS)
             .map(|p| {
-                let level = self.past[p].at(d * Self::RUN);
-                SWING[k][p] * level * (TAU * Self::TURNS[p] * x - self.phases[p] + lag).sin()
+                let (then, now) = (self.past[p].at(age), self.springs[p].value);
+                let level = then + (now - then) * Self::LIVE;
+                // Moves together with the loudness, so each syllable keeps its shape.
+                let turn = Self::TURNS[p] * (self.clock - age) / Self::RUN;
+                SWING[k][p] * level * (TAU * turn + LAG[k]).sin()
             })
             .sum();
-        REACH * env * wave
+        // Bends towards the limit instead of being cut off there.
+        REACH * env * (0.9 * wave).tanh()
     }
 }
 
@@ -221,13 +221,13 @@ fn deep_tint(accent: Accent, blue: [u8; 3], u: f32, time: AccentTime) -> [u8; 3]
 
 // The design's colours, drawn over a dark background. None comes near white: on a picture that
 // reads as a patch of its own instead of the accent ...
-const BLUE: [u8; 3] = [0x2F, 0x5B, 0xFF];
-const SKY: [u8; 3] = [0x5C, 0x80, 0xFF];
-const BRIGHT: [u8; 3] = [0x88, 0xA4, 0xFF];
+const BLUE: [u8; 3] = [0x1C, 0x48, 0xF5];
+const SKY: [u8; 3] = [0x3D, 0x68, 0xFF];
+const BRIGHT: [u8; 3] = [0x70, 0x90, 0xFF];
 // ... and their counterparts over a light one, where the brightest becomes the deepest.
-const PALE: [u8; 3] = [0x70, 0x90, 0xFF];
-const MID: [u8; 3] = [0x3A, 0x64, 0xFF];
-const INK: [u8; 3] = [0x20, 0x46, 0xF0];
+const PALE: [u8; 3] = [0x48, 0x6E, 0xFF];
+const MID: [u8; 3] = [0x26, 0x50, 0xF5];
+const INK: [u8; 3] = [0x12, 0x34, 0xD2];
 
 /// Colour over dark, colour over light.
 type Pair = ([u8; 3], [u8; 3]);
@@ -288,7 +288,7 @@ impl Stage<'_> {
     /// One colour pair along the whole field, fading out at both ends. Alphas: over dark, over light.
     fn line_paint(&self, pair: Pair, (dark_a, light_a): (f32, f32)) -> Paint<'static> {
         self.paint(0.0, 1.0, |u, _| {
-            let ends = smooth(u.min(1.0 - u) / 0.16);
+            let ends = smooth(u / 0.16) * smooth((1.0 - u) / 0.08);
             (self.ink(u, pair), (dark_a + (light_a - dark_a) * self.light(u)) * ends)
         })
     }
@@ -345,7 +345,7 @@ fn draw_wave(stage: &mut Stage, motion: &VoiceMotion) {
             .collect()
     });
     // Sheer light between the strings: this is what makes three lines one body.
-    for (k, pair, alphas) in [(2, BACK, (0.26, 0.20)), (1, BODY, (0.18, 0.14))] {
+    for (k, pair, alphas) in [(2, BACK, (0.42, 0.30)), (1, BODY, (0.28, 0.20))] {
         let mut pb = PathBuilder::new();
         trace(&mut pb, points[0].iter().copied());
         trace(&mut pb, points[k].iter().rev().copied());
@@ -355,11 +355,11 @@ fn draw_wave(stage: &mut Stage, motion: &VoiceMotion) {
     }
     // Back to front. The front string sits on a soft halo.
     for (k, pair, alphas, width) in [
-        (2, BACK, (0.90, 0.95), 1.5),
-        (1, BODY, (0.90, 0.90), 1.5),
+        (2, BACK, (1.0, 1.0), 1.8),
+        (1, BODY, (1.0, 1.0), 1.8),
         (0, (BLUE, MID), (0.24, 0.10), 8.0),
         (0, BODY, (0.32, 0.16), 4.2),
-        (0, FRONT, (1.0, 1.0), 2.1),
+        (0, FRONT, (1.0, 1.0), 2.6),
     ] {
         let mut pb = PathBuilder::new();
         trace(&mut pb, points[k].iter().copied());
@@ -454,21 +454,32 @@ fn draw_beam(stage: &mut Stage, motion: &VoiceMotion) {
     }
 }
 
-/// Faint line with a bright dash gliding left to right once per cycle, whatever the style.
+/// A ripple gliding right to left once per cycle, the way the voice went, whatever the style.
 pub(crate) fn draw_processing(stage: &mut Stage, progress: f32) {
-    const DASH: f32 = 70.0;
-    const REST: Pair = ([0x2A, 0x3D, 0x80], [0xAA, 0xBC, 0xFA]);
-    const RUNNER: Pair = ([0xA9, 0xBD, 0xFF], INK);
-    let start = -DASH + (FIELD_W + DASH) * progress;
-    let (from, to) = (start.max(0.0), (start + DASH).min(FIELD_W));
-    for (from, to, pair, width) in [(0.0, FIELD_W, REST, 1.6), (from, to, RUNNER, 2.2)] {
-        if to > from + 0.5 {
-            let mut pb = PathBuilder::new();
-            pb.move_to(stage.x(from / FIELD_W), stage.cy);
-            pb.line_to(stage.x(to / FIELD_W), stage.cy);
-            let paint = stage.line_paint(pair, (1.0, 1.0));
-            stage.stroke(pb.finish(), &paint, width);
-        }
+    const STEPS: usize = 96;
+    /// Half the length of the ripple, as a share of the field.
+    const SPREAD: f32 = 0.17;
+    const HEIGHT: f32 = 10.0;
+    let middle = 1.0 + SPREAD - (1.0 + 2.0 * SPREAD) * progress;
+    let near = |u: f32| smooth(1.0 - (u - middle).abs() / SPREAD);
+    let line = |stage: &Stage| {
+        let mut pb = PathBuilder::new();
+        trace(&mut pb, (0..=STEPS).map(|i| {
+            let u = i as f32 / STEPS as f32;
+            let y = HEIGHT * near(u) * (TAU * (u - middle) / (SPREAD * 0.75)).cos();
+            (stage.x(u), stage.cy + y * stage.scale)
+        }));
+        pb.finish()
+    };
+    let rest = stage.line_paint(BODY, (0.55, 0.55));
+    stage.stroke(line(stage), &rest, 2.0);
+    // The ripple itself is lit, on a soft halo.
+    for (pair, alpha, width) in [((BLUE, MID), 0.30, 9.0), (BODY, 0.45, 5.0), (FRONT, 1.0, 3.0)] {
+        let paint = stage.paint(0.0, 1.0, |u, _| {
+            let ends = smooth(u.min(1.0 - u) / 0.06);
+            (stage.ink(u, pair), alpha * near(u) * ends)
+        });
+        stage.stroke(line(stage), &paint, width);
     }
 }
 
@@ -499,7 +510,7 @@ mod tests {
         assert!(quiet > 3.5 && loud > quiet * 2.0, "quiet {quiet}px, loud {loud}px");
         // Even shouting keeps the whole line, stroke included, inside the pill.
         assert!(loud <= REACH, "loud {loud}px");
-        speak(&mut m, None, 1.5);
+        speak(&mut m, None, VoiceMotion::RUN + 0.5);
         assert!(speak(&mut m, None, 0.1) < 0.1, "strings should come to rest");
     }
 
@@ -533,19 +544,43 @@ mod tests {
     }
 
     #[test]
-    fn a_syllable_runs_from_the_middle_to_the_ends() {
+    fn the_voice_streams_to_the_left() {
+        let mut m = VoiceMotion::default();
+        for _ in 0..120 {
+            m.advance(1.0 / 60.0, Some((VOWEL, 0.7)));
+        }
+        // The same picture later, a little further left; both places are clear of the ends.
+        let at = |m: &VoiceMotion, shift: f32| -> Vec<f32> {
+            (0..60).map(|i| m.offset(0.5 + i as f32 / 200.0 + shift, 0)).collect()
+        };
+        let before = at(&m, 0.0);
+        for _ in 0..6 {
+            m.advance(1.0 / 60.0, Some((VOWEL, 0.7)));
+        }
+        let gap = |after: Vec<f32>| before.iter().zip(after).map(|(a, b)| (a - b).abs()).sum::<f32>() / 60.0;
+        let (left, right) = (gap(at(&m, -0.1 / VoiceMotion::RUN)), gap(at(&m, 0.1 / VoiceMotion::RUN)));
+        assert!(left < 0.5 && right > 4.0, "off by {left}px to the left, {right}px to the right");
+    }
+
+    #[test]
+    fn a_syllable_enters_on_the_right_and_leaves_on_the_left() {
         let mut m = VoiceMotion::default();
         let mut say = |level: f32, secs: f32| {
             for _ in 0..(secs * 60.0) as usize {
                 m.advance(1.0 / 60.0, Some((VOWEL, level)));
             }
-            let at = |d: f32| m.past[0].at(d * VoiceMotion::RUN);
-            (at(0.0), at(0.7))
+            let height = |from: usize| {
+                (from..from + 30)
+                    .flat_map(|i| (0..STRINGS).map(move |k| (i, k)))
+                    .map(|(i, k)| m.offset(i as f32 / 100.0, k).abs())
+                    .fold(0.0, f32::max)
+            };
+            (height(20), height(65))
         };
-        let (middle, end) = say(0.9, 0.15);
-        assert!(middle > end * 3.0, "syllable begins: {middle} {end}");
-        let (middle, end) = say(0.0, 0.2);
-        assert!(end > middle * 2.0, "syllable passed: {middle} {end}");
+        let (left, right) = say(0.9, 0.3);
+        assert!(right > 8.0 && right > left * 1.3 && left > 3.0, "syllable begins: {left} {right}");
+        let (left, right) = say(0.0, 0.7);
+        assert!(left > right * 2.0, "syllable passed: {left} {right}");
     }
 
     #[test]

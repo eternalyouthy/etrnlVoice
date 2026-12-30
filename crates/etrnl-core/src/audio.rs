@@ -2,11 +2,11 @@ use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Sample, SampleFormat, StreamConfig};
-use ringbuf::HeapRb;
+use cpal::{ErrorKind, Sample, SampleFormat, StreamConfig};
+use ringbuf::{HeapCons, HeapRb};
 use ringbuf::traits::{Consumer, Producer, Split};
 
 pub const LEVEL_BANDS: usize = 9;
@@ -209,10 +209,6 @@ impl BandAnalyzer {
         }
         .clamp(Self::NOISE_MIN, Self::NOISE_MAX);
         let fade = (-dt / 4.0).exp();
-        // Follows the speaker, not the single loudest moment, so emphasis has room above it.
-        let tau = if rms > self.usual_rms { 0.5 } else { 5.0 };
-        self.usual_rms += (rms - self.usual_rms) * (1.0 - (-dt / tau).exp());
-        self.usual_rms = self.usual_rms.max(rms / 2.5).max(Self::PEAK_MIN);
         self.split_tone(samples_16k);
 
         let mut mags = [0.0_f32; LEVEL_BANDS];
@@ -233,6 +229,15 @@ impl BandAnalyzer {
         // Closed at the noise floor, fully open a few times above it.
         let g = ((rms / self.noise_rms - 2.0) / 3.0).clamp(0.0, 1.0);
         let gate = g * g * (3.0 - 2.0 * g);
+        // Follows the speaker over a few syllables: emphasis has room above it, and a key click or
+        // a knock is over before it can make the speech after it look quiet. Pauses hardly count.
+        let tau = match (rms > self.usual_rms, gate > 0.5) {
+            (true, _) => 0.6,
+            (false, true) => 1.5,
+            (false, false) => 8.0,
+        };
+        self.usual_rms += (rms - self.usual_rms) * (1.0 - (-dt / tau).exp());
+        self.usual_rms = self.usual_rms.max(Self::PEAK_MIN);
         // Nearly linear up to usual speech, then bends towards 1 without ever sticking to it.
         let loudness = (0.75 * (rms / self.usual_rms).powf(0.8)).tanh() * gate;
 
@@ -270,24 +275,23 @@ impl BandAnalyzer {
     }
 }
 
-pub struct ActiveCapture {
-    stop_flag: Arc<AtomicBool>,
-    disconnected: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
-    levels: SharedLevels,
+/// Whether a stream error means no more sound will come. The rest are notices about a stream that
+/// goes on: a glitch in the buffer, or Windows moving it to a new default microphone.
+fn ends_stream(kind: ErrorKind) -> bool {
+    !matches!(kind, ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied)
 }
 
-impl ActiveCapture {
-    /// Starts capturing audio from the selected (or default) microphone.
-    /// `on_chunk` receives reusable 16 kHz mono f32 slices on a dedicated drain thread.
-    pub fn start<F>(
-        preferred_mic: Option<&str>,
-        levels: SharedLevels,
-        mut on_chunk: F,
-    ) -> Result<Self, String>
-    where
-        F: FnMut(&[f32]) + Send + 'static,
-    {
+/// An open microphone.
+struct MicStream {
+    _stream: cpal::Stream,
+    samples: HeapCons<f32>,
+    sample_rate: u32,
+    /// Set once the stream has died and has to be opened again.
+    lost: Arc<AtomicBool>,
+}
+
+impl MicStream {
+    fn open(preferred_mic: Option<&str>) -> Result<Self, String> {
         let device =
             pick_device(preferred_mic).ok_or_else(|| "No microphone available".to_string())?;
         let supported = device
@@ -300,14 +304,14 @@ impl ActiveCapture {
 
         // ~4 seconds of lock-free ring buffer absorbs any brief thread scheduling jitter.
         let rb = HeapRb::<f32>::new(sample_rate as usize * 4);
-        let (mut prod, mut cons) = rb.split();
+        let (mut prod, samples) = rb.split();
 
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let disconnected = Arc::new(AtomicBool::new(false));
-        let disc_cb = Arc::clone(&disconnected);
-
-        let err_fn = move |_err| {
-            disc_cb.store(true, Ordering::Relaxed);
+        let lost = Arc::new(AtomicBool::new(false));
+        let lost_cb = Arc::clone(&lost);
+        let err_fn = move |err: cpal::Error| {
+            if ends_stream(err.kind()) {
+                lost_cb.store(true, Ordering::Release);
+            }
         };
 
         let inv_ch = 1.0 / channels.max(1) as f32;
@@ -367,6 +371,36 @@ impl ActiveCapture {
             .play()
             .map_err(|e| format!("Failed starting mic stream: {e}"))?;
 
+        Ok(Self { _stream: stream, samples, sample_rate, lost })
+    }
+}
+
+pub struct ActiveCapture {
+    stop_flag: Arc<AtomicBool>,
+    disconnected: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    levels: SharedLevels,
+}
+
+impl ActiveCapture {
+    /// How often to look for the microphone again after losing it.
+    const REOPEN_EVERY: Duration = Duration::from_millis(300);
+
+    /// Starts capturing audio from the selected (or default) microphone, and keeps going until
+    /// stopped: a microphone lost on the way is opened again.
+    /// `on_chunk` receives reusable 16 kHz mono f32 slices on a dedicated drain thread.
+    pub fn start<F>(
+        preferred_mic: Option<&str>,
+        levels: SharedLevels,
+        mut on_chunk: F,
+    ) -> Result<Self, String>
+    where
+        F: FnMut(&[f32]) + Send + 'static,
+    {
+        let first = MicStream::open(preferred_mic)?;
+        let preferred = preferred_mic.map(str::to_string);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let disconnected = Arc::new(AtomicBool::new(false));
         let stop_w = Arc::clone(&stop_flag);
         let disc_w = Arc::clone(&disconnected);
         let levels_w = levels.clone();
@@ -374,43 +408,43 @@ impl ActiveCapture {
         let worker = thread::Builder::new()
             .name("etrnl-audio".into())
             .spawn(move || {
-                let _stream = stream;
-                let mut raw_buf = Vec::with_capacity(sample_rate as usize / 8);
+                let mut mic = Some(first);
+                let mut raw_buf = Vec::new();
                 let mut resampled = Vec::with_capacity(TARGET_SAMPLE_RATE as usize / 8);
                 let mut analyzer = BandAnalyzer::new(TARGET_SAMPLE_RATE);
+                let mut tried_at = Instant::now();
 
                 loop {
-                    raw_buf.clear();
-                    for s in cons.pop_iter() {
-                        raw_buf.push(s);
-                        if raw_buf.len() >= (sample_rate as usize / 20).max(512) {
-                            break;
-                        }
-                    }
-
-                    if !raw_buf.is_empty() {
-                        resample_into(&raw_buf, sample_rate, TARGET_SAMPLE_RATE, &mut resampled);
-                        if !resampled.is_empty() {
-                            let (bands, rms) = analyzer.update(&resampled);
-                            levels_w.set(&bands, rms);
-                            levels_w.set_tone(&analyzer.tone);
-                            on_chunk(&resampled);
-                        }
-                        continue;
-                    }
-
-                    if stop_w.load(Ordering::Acquire) || disc_w.load(Ordering::Acquire) {
-                        // Drain any tail samples remaining in the ring buffer.
-                        raw_buf.extend(cons.pop_iter());
+                    // Read before the samples, so none that came earlier are left behind.
+                    let stopping = stop_w.load(Ordering::Acquire);
+                    if let Some(m) = &mut mic {
+                        let lost = m.lost.load(Ordering::Acquire);
+                        raw_buf.clear();
+                        raw_buf.extend(m.samples.pop_iter().take((m.sample_rate as usize / 20).max(512)));
                         if !raw_buf.is_empty() {
-                            resample_into(&raw_buf, sample_rate, TARGET_SAMPLE_RATE, &mut resampled);
+                            resample_into(&raw_buf, m.sample_rate, TARGET_SAMPLE_RATE, &mut resampled);
                             if !resampled.is_empty() {
+                                let (bands, rms) = analyzer.update(&resampled);
+                                levels_w.set(&bands, rms);
+                                levels_w.set_tone(&analyzer.tone);
                                 on_chunk(&resampled);
                             }
+                            continue;
                         }
+                        if lost {
+                            mic = None;
+                            disc_w.store(true, Ordering::Relaxed);
+                            levels_w.clear();
+                        }
+                    }
+                    if stopping {
                         break;
                     }
-
+                    if mic.is_none() && tried_at.elapsed() >= Self::REOPEN_EVERY {
+                        mic = MicStream::open(preferred.as_deref()).ok();
+                        disc_w.store(mic.is_none(), Ordering::Relaxed);
+                        tried_at = Instant::now();
+                    }
                     thread::sleep(Duration::from_millis(12));
                 }
                 levels_w.clear();
@@ -525,6 +559,25 @@ mod tests {
     }
 
     #[test]
+    fn a_click_does_not_make_the_speech_after_it_look_quiet() {
+        let mut analyzer = BandAnalyzer::new(TARGET_SAMPLE_RATE);
+        let mut play = |amp: f32, chunks: usize| {
+            let mut level = 0.0;
+            for _ in 0..chunks {
+                let samples: Vec<f32> =
+                    (0..256).map(|i| (TAU * 500.0 * i as f32 / TARGET_SAMPLE_RATE as f32).sin() * amp).collect();
+                level = analyzer.update(&samples).1;
+            }
+            level
+        };
+        play(0.0, 5);
+        play(0.7, 2);
+        play(0.0, 5);
+        let after = play(0.05, 5);
+        assert!(after > 0.5, "speech after a click: {after}");
+    }
+
+    #[test]
     fn tone_tells_low_middle_and_high_sounds_apart() {
         for (part, freq) in [(0, 180.0), (1, 900.0), (2, 5000.0)] {
             let mut analyzer = BandAnalyzer::new(TARGET_SAMPLE_RATE);
@@ -532,6 +585,16 @@ mod tests {
                 (0..1024).map(|i| (TAU * freq * i as f32 / TARGET_SAMPLE_RATE as f32).sin() * 0.2).collect();
             analyzer.update(&samples);
             assert!(analyzer.tone[part] > 0.5, "{freq} Hz: {:?}", analyzer.tone);
+        }
+    }
+
+    #[test]
+    fn a_glitch_does_not_end_the_recording() {
+        for kind in [ErrorKind::Xrun, ErrorKind::DeviceChanged, ErrorKind::RealtimeDenied] {
+            assert!(!ends_stream(kind), "{kind:?}");
+        }
+        for kind in [ErrorKind::DeviceNotAvailable, ErrorKind::StreamInvalidated] {
+            assert!(ends_stream(kind), "{kind:?}");
         }
     }
 

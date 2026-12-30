@@ -2,6 +2,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Aurora } from "./aurora";
 
 type AppState = "idle" | "recording" | "recognizing" | "cleaning" | "inserting";
 type CleanupServerStatus = "disabled" | "starting" | "warming_up" | "ready" | "unavailable";
@@ -93,7 +94,7 @@ const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)")
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const glowBlobs = Array.from(document.querySelectorAll<HTMLElement>("#glow-layer .glow-blob"));
+const aurora = new Aurora(el<HTMLCanvasElement>("aurora"));
 const statusText = el<HTMLSpanElement>("status-text");
 const btnViewToggle = el<HTMLButtonElement>("btn-view-toggle");
 const settingsPanel = el<HTMLElement>("settings");
@@ -147,15 +148,10 @@ function sampleMirroredBand(d: number): number {
   return smoothedBands[lo] * (1 - frac) + smoothedBands[hi] * frac;
 }
 
-function renderWaveAndGlow() {
+function renderWaveAndGlow(dt = 0) {
   // Reduced motion: a steady glow while listening instead of a pulsing one.
   const steady = reducedMotionQuery.matches ? (isAudioActive(currentSnapshot) ? 0.35 : 0) : null;
-  glowBlobs.forEach((blob, i) => {
-    const b = i * 3;
-    const level = (smoothedBands[b] + smoothedBands[b + 1] + smoothedBands[b + 2]) / 3;
-    blob.style.setProperty("--v", (steady ?? level).toFixed(3));
-    blob.style.setProperty("--h", hueAt(i / 2, level).toFixed(1));
-  });
+  aurora.draw(steady === null ? smoothedBands : new Float32Array(BAND_COUNT).fill(steady), steady === null ? dt : 0, hueAt);
 
   const half = (WAVE_BAR_COUNT - 1) / 2;
   for (let i = 0; i < WAVE_BAR_COUNT; i++) {
@@ -185,7 +181,7 @@ function tickAnimation(now: number) {
     if (smoothedBands[i] > maxVal) maxVal = smoothedBands[i];
   }
 
-  renderWaveAndGlow();
+  renderWaveAndGlow(dt);
 
   if (active || maxVal > 0.002) {
     rafId = window.requestAnimationFrame(tickAnimation);
