@@ -540,6 +540,8 @@ kbd {
 .timing-tag {
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Right: Settings card */

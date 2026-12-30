@@ -10,6 +10,7 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
     SetClipboardData,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
@@ -21,7 +22,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    CreateWindowExW, DestroyWindow, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 use windows::core::PCWSTR;
 
@@ -98,15 +100,57 @@ fn is_window_elevated(hwnd: HWND) -> bool {
     }
 }
 
-fn open_clipboard_retry(max_ms: u64) -> bool {
-    let deadline = Instant::now() + Duration::from_millis(max_ms);
-    while Instant::now() < deadline {
-        if unsafe { OpenClipboard(None) }.is_ok() {
-            return true;
+struct ClipboardSession {
+    hwnd: HWND,
+}
+
+impl ClipboardSession {
+    /// Opens the Win32 clipboard with a valid message-only owner window.
+    /// Calling `EmptyClipboard()` after `OpenClipboard(NULL)` clears the owner to NULL,
+    /// which causes `SetClipboardData()` to fail on Windows.
+    fn open(max_ms: u64) -> Option<Self> {
+        let class_w = wide_null("STATIC");
+        let hinst = unsafe { GetModuleHandleW(None) }.ok()?;
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_w.as_ptr()),
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                Some(hinst.into()),
+                None,
+            )
         }
-        thread::sleep(Duration::from_millis(8));
+        .ok()?;
+
+        let deadline = Instant::now() + Duration::from_millis(max_ms);
+        while Instant::now() < deadline {
+            if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
+                return Some(Self { hwnd });
+            }
+            thread::sleep(Duration::from_millis(8));
+        }
+
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        None
     }
-    false
+}
+
+impl Drop for ClipboardSession {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseClipboard();
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
 }
 
 fn wide_null(s: &str) -> Vec<u16> {
@@ -167,21 +211,21 @@ unsafe fn read_current_unicode_clipboard() -> Option<Vec<u8>> {
 }
 
 pub fn copy_to_clipboard_excluded(text: &str) -> bool {
-    if !open_clipboard_retry(120) {
+    let Some(_clip) = ClipboardSession::open(120) else {
         return false;
-    }
+    };
     let wide = wide_null(text);
     let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
-    let ok = unsafe {
-        let _ = EmptyClipboard();
+    unsafe {
+        if EmptyClipboard().is_err() {
+            return false;
+        }
         let set_ok = set_global_bytes(CF_UNICODETEXT, bytes);
         if set_ok {
             mark_excluded_from_clipboard_history();
         }
-        let _ = CloseClipboard();
         set_ok
-    };
-    ok
+    }
 }
 
 fn send_ctrl_v() {
@@ -303,25 +347,31 @@ pub fn insert_text(target_hwnd_raw: isize, text: &str) -> (InsertOutcome, u64) {
 
     let generation = CLIPBOARD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
 
-    if !open_clipboard_retry(120) {
-        send_unicode_fallback(text);
-        return (
-            InsertOutcome::TypedUnicode,
-            t0.elapsed().as_millis() as u64,
-        );
-    }
+    let (previous_unicode, wrote) = {
+        let Some(_clip) = ClipboardSession::open(120) else {
+            send_unicode_fallback(text);
+            return (
+                InsertOutcome::TypedUnicode,
+                t0.elapsed().as_millis() as u64,
+            );
+        };
 
-    let previous_unicode = unsafe { read_current_unicode_clipboard() };
-    let wide = wide_null(text);
-    let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
-    let wrote = unsafe {
-        let _ = EmptyClipboard();
-        let ok = set_global_bytes(CF_UNICODETEXT, bytes);
-        if ok {
-            mark_excluded_from_clipboard_history();
-        }
-        let _ = CloseClipboard();
-        ok
+        let previous_unicode = unsafe { read_current_unicode_clipboard() };
+        let wide = wide_null(text);
+        let bytes =
+            unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
+        let wrote = unsafe {
+            if EmptyClipboard().is_err() {
+                false
+            } else {
+                let ok = set_global_bytes(CF_UNICODETEXT, bytes);
+                if ok {
+                    mark_excluded_from_clipboard_history();
+                }
+                ok
+            }
+        };
+        (previous_unicode, wrote)
     };
 
     if !wrote {
@@ -337,27 +387,73 @@ pub fn insert_text(target_hwnd_raw: isize, text: &str) -> (InsertOutcome, u64) {
     // Restore the user's previous clipboard after the target app reads Ctrl+V,
     // guarded by a generation counter so rapid back-to-back dictations never collide.
     thread::spawn(move || {
-        thread::sleep(Duration::from_millis(220));
+        thread::sleep(Duration::from_millis(260));
         if CLIPBOARD_GEN.load(Ordering::SeqCst) != generation {
             return;
         }
-        if !open_clipboard_retry(100) {
+        let Some(_clip) = ClipboardSession::open(100) else {
             return;
-        }
+        };
         if CLIPBOARD_GEN.load(Ordering::SeqCst) != generation {
-            unsafe {
-                let _ = CloseClipboard();
-            }
             return;
         }
         unsafe {
-            let _ = EmptyClipboard();
-            if let Some(prev) = previous_unicode {
-                let _ = set_global_bytes(CF_UNICODETEXT, &prev);
+            if EmptyClipboard().is_ok() {
+                if let Some(prev) = previous_unicode {
+                    let _ = set_global_bytes(CF_UNICODETEXT, &prev);
+                }
             }
-            let _ = CloseClipboard();
         }
     });
 
     (InsertOutcome::Pasted, t0.elapsed().as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_roundtrip_preserves_unicode() {
+        let sample = "Смотря какой fabric, смотря сколько details — Привіт!";
+
+        let saved = {
+            let Some(_clip) = ClipboardSession::open(250) else {
+                panic!("failed opening clipboard for backup");
+            };
+            unsafe { read_current_unicode_clipboard() }
+        };
+
+        assert!(
+            copy_to_clipboard_excluded(sample),
+            "copy_to_clipboard_excluded must succeed with HWND_MESSAGE owner"
+        );
+
+        let read_back = {
+            let Some(_clip) = ClipboardSession::open(250) else {
+                panic!("failed opening clipboard for verification");
+            };
+            let bytes = unsafe { read_current_unicode_clipboard() }
+                .expect("CF_UNICODETEXT missing after write");
+            let u16s: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|&u| u != 0)
+                .collect();
+            String::from_utf16(&u16s).expect("valid UTF-16")
+        };
+
+        // Restore original clipboard before asserting so tests leave it clean.
+        if let Some(_clip) = ClipboardSession::open(250) {
+            unsafe {
+                if EmptyClipboard().is_ok() {
+                    if let Some(prev) = saved {
+                        let _ = set_global_bytes(CF_UNICODETEXT, &prev);
+                    }
+                }
+            }
+        }
+
+        assert_eq!(read_back, sample);
+    }
 }
