@@ -36,7 +36,7 @@ use crate::backdrop::{Area, Backdrop, BackdropWatcher};
 use crate::state::{
     AccentMode, DEFAULT_ACCENT_HUE2, OverlayPosition, OverlayStyle, UserSettings,
 };
-use crate::visual::{FIELD_W, Stage, VoiceMotion, draw_processing, draw_voice, round_stroke, text_ink};
+use crate::visual::{Stage, VoiceMotion, draw_processing, draw_voice, round_stroke, text_ink};
 
 /// The hue the overlay palette was drawn in; accents turn it from here.
 const DESIGN_HUE: f32 = 227.0;
@@ -50,8 +50,6 @@ pub const CANVAS_LOGICAL_W: f32 = 660.0;
 pub const CANVAS_LOGICAL_H: f32 = 132.0;
 /// From the edge of the screen to the middle line.
 const EDGE_GAP: f32 = 50.0;
-const TIMER_GAP: f32 = 9.0;
-const TIMER_PX: f32 = 15.5;
 const LABEL_PX: f32 = 16.0;
 /// How often to check what is behind the overlay.
 const BACKDROP_EVERY: Duration = Duration::from_millis(300);
@@ -251,8 +249,6 @@ pub struct Renderer {
     label_alpha: f32,
     /// Text of the last label, and whether a check mark goes with it.
     label: (String, bool),
-    recording_started: Option<Instant>,
-    frozen_elapsed_secs: u64,
     last_tick: Instant,
 }
 
@@ -282,8 +278,6 @@ impl Renderer {
             processing_alpha: 0.0,
             label_alpha: 0.0,
             label: (String::new(), false),
-            recording_started: None,
-            frozen_elapsed_secs: 0,
             last_tick: Instant::now(),
         }
     }
@@ -299,13 +293,7 @@ impl Renderer {
             return;
         }
         if next == OverlayMode::Recording {
-            self.recording_started = Some(Instant::now());
-            self.frozen_elapsed_secs = 0;
             self.motion = VoiceMotion::default();
-        } else if next != OverlayMode::Hidden {
-            if let Some(t0) = self.recording_started.take() {
-                self.frozen_elapsed_secs = t0.elapsed().as_secs();
-            }
         }
         match &next {
             OverlayMode::Processing => self.process_phase = 0.0,
@@ -368,7 +356,7 @@ impl Renderer {
 
         self.process_phase = (self.process_phase + dt / 1.1) % 1.0;
         let recording = self.display_mode == OverlayMode::Recording;
-        self.motion.advance(dt, recording.then(|| (levels.snapshot(), levels.rms())));
+        self.motion.advance(dt, recording.then(|| (levels.tone(), levels.rms())));
         // The colors move faster with the voice.
         self.accent.advance(&mut self.accent_time, dt, self.motion.glow);
 
@@ -395,10 +383,6 @@ impl Renderer {
             stage.alpha = self.processing_alpha;
             draw_processing(&mut stage, self.process_phase);
         }
-        let timer_alpha = (self.voice_alpha + self.processing_alpha).min(1.0);
-        if timer_alpha > 0.01 {
-            self.draw_timer(&mut frame, cx, cy, scale, timer_alpha);
-        }
         if self.label_alpha > 0.01 {
             self.draw_label(&mut frame, cx, cy, scale);
         }
@@ -411,15 +395,6 @@ impl Renderer {
     /// Text colour at a place on the canvas, `u` running 0-1 from left to right.
     fn ink(&self, u: f32) -> [u8; 3] {
         text_ink(self.accent, u, self.accent_time, self.backdrop.light(u))
-    }
-
-    fn draw_timer(&self, pixmap: &mut Pixmap, cx: f32, cy: f32, scale: f32, alpha: f32) {
-        let secs = self.recording_started.map_or(self.frozen_elapsed_secs, |t| t.elapsed().as_secs());
-        if let Some(font) = &self.font {
-            let text = format!("{}:{:02}", secs / 60, secs % 60);
-            let left = cx + (FIELD_W * 0.5 + TIMER_GAP) * scale;
-            draw_text(pixmap, font, &text, TIMER_PX * scale, left, cy, self.ink(0.92), alpha);
-        }
     }
 
     fn draw_label(&self, pixmap: &mut Pixmap, cx: f32, cy: f32, scale: f32) {
@@ -563,10 +538,9 @@ fn centered_baseline(font: &Font, px: f32, cy: f32) -> f32 {
     cy + font.metrics('0', px).bounds.height * 0.5
 }
 
-/// Digits all take the same room, so a running timer never shifts. A little extra keeps the
-/// letters easy to tell apart over a picture.
+/// A little extra room keeps the letters easy to tell apart over a picture.
 fn advance_width(font: &Font, ch: char, px: f32) -> f32 {
-    font.metrics(if ch.is_ascii_digit() { '0' } else { ch }, px).advance_width + px * 0.08
+    font.metrics(ch, px).advance_width + px * 0.08
 }
 
 fn measure_text_width(font: &Font, text: &str, px: f32) -> f32 {
@@ -931,6 +905,7 @@ unsafe fn ShowWindowNoActivate(hwnd: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::visual::FIELD_W;
 
     fn border_max_alpha(pm: &Pixmap) -> u8 {
         let w = pm.width();
@@ -964,6 +939,7 @@ mod tests {
     fn renders_all_states_without_clipping_at_100_and_150_dpi() {
         let levels = SharedLevels::new();
         levels.set(&[0.9; crate::audio::LEVEL_BANDS], 1.0);
+        levels.set_tone(&[0.6, 0.3, 0.1]);
 
         for scale in [1.0_f32, 1.5_f32] {
             let w = (CANVAS_LOGICAL_W * scale).round() as u32;
@@ -999,7 +975,7 @@ mod tests {
         let r = Renderer::new();
         let font = r.font.as_ref().unwrap();
         for scale in [1.0_f32, 1.5, 2.0] {
-            let px = TIMER_PX * scale;
+            let px = LABEL_PX * scale;
             let mut pm = Pixmap::new(80, 80).unwrap();
             draw_text(&mut pm, font, "0", px, 20.0, 40.0, [255, 80, 120], 1.0);
             let middle = (20.0 + advance_width(font, '0', px) * 0.5) as u32;
@@ -1016,10 +992,12 @@ mod tests {
         r.set_target_mode(OverlayMode::Recording);
         let (w, h) = (CANVAS_LOGICAL_W as u32, CANVAS_LOGICAL_H as u32);
         let pm = r.render_frame_dt(w, h, 1.0, &SharedLevels::new(), 0.016);
-        // In silence there is a line and a timer, and no pill around them.
+        // In silence there is a line, and no pill or text around it.
         let alpha = |x: u32, y: u32| pm.pixel(x, y).unwrap().alpha();
         assert!(alpha(w / 2, h / 2) > 200);
         assert_eq!((alpha(w / 2, h / 2 - 12), alpha(w / 2, h / 2 + 12)), (0, 0));
+        let beside = w / 2 + (FIELD_W * 0.5) as u32 + 4;
+        assert!((beside..w).all(|x| (0..h).all(|y| alpha(x, y) == 0)));
     }
 
     /// Mean lightness of the opaque pixels on the middle line.

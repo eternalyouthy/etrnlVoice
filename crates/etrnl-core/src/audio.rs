@@ -10,6 +10,8 @@ use ringbuf::HeapRb;
 use ringbuf::traits::{Consumer, Producer, Split};
 
 pub const LEVEL_BANDS: usize = 9;
+/// Low, middle and high part of the voice.
+pub const TONE_PARTS: usize = 3;
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 
 /// Shared lock-free 9-band visualizer levels (0.0..=1.0 stored as f32 bits).
@@ -17,6 +19,7 @@ pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 pub struct SharedLevels {
     bands: Arc<[AtomicU32; LEVEL_BANDS]>,
     rms: Arc<AtomicU32>,
+    tone: Arc<[AtomicU32; TONE_PARTS]>,
 }
 
 impl Default for SharedLevels {
@@ -30,6 +33,7 @@ impl SharedLevels {
         Self {
             bands: Arc::new(std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits()))),
             rms: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+            tone: Arc::new(std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits()))),
         }
     }
 
@@ -46,6 +50,17 @@ impl SharedLevels {
 
     pub fn snapshot(&self) -> [f32; LEVEL_BANDS] {
         std::array::from_fn(|i| f32::from_bits(self.bands[i].load(Ordering::Relaxed)))
+    }
+
+    pub fn set_tone(&self, tone: &[f32; TONE_PARTS]) {
+        for (slot, v) in self.tone.iter().zip(tone) {
+            slot.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Shares of the low, middle and high part in the sound; see `BandAnalyzer::tone`.
+    pub fn tone(&self) -> [f32; TONE_PARTS] {
+        std::array::from_fn(|i| f32::from_bits(self.tone[i].load(Ordering::Relaxed)))
     }
 
     pub fn rms(&self) -> f32 {
@@ -127,8 +142,15 @@ pub struct BandAnalyzer {
     coeffs: [f32; LEVEL_BANDS],
     smoothed: [f32; LEVEL_BANDS],
     noise_rms: f32,
-    peak_rms: f32,
+    /// How loud this speaker's stressed syllables usually are.
+    usual_rms: f32,
     peak_mag: f32,
+    lowpass: [f32; TONE_PARTS - 1],
+    /// Second stage of the high part, so vowels do not leak into it.
+    high_lowpass: f32,
+    /// Shares of the low, middle and high part in the latest sound; they add up to 1.
+    /// "u" is mostly low, "a" middle, "s" high.
+    pub tone: [f32; TONE_PARTS],
 }
 
 impl Default for BandAnalyzer {
@@ -146,6 +168,9 @@ impl BandAnalyzer {
     const NOISE_MIN: f32 = 0.0004;
     const NOISE_MAX: f32 = 0.006;
     const PEAK_MIN: f32 = 0.006;
+    /// Where the low part ends and the high one begins, Hz.
+    const SPLITS: [f32; TONE_PARTS - 1] = [400.0, 1800.0];
+    const TONE_TILT: [f32; TONE_PARTS] = [1.0, 1.5, 3.5];
 
     pub fn new(sample_rate: u32) -> Self {
         let sr = sample_rate as f32;
@@ -154,8 +179,11 @@ impl BandAnalyzer {
             coeffs: std::array::from_fn(|i| 2.0 * (TAU * Self::FREQS[i] / sr).cos()),
             smoothed: [0.0; LEVEL_BANDS],
             noise_rms: 0.0015,
-            peak_rms: Self::PEAK_MIN,
+            usual_rms: Self::PEAK_MIN,
             peak_mag: Self::PEAK_MIN,
+            lowpass: [0.0; TONE_PARTS - 1],
+            high_lowpass: 0.0,
+            tone: [1.0, 0.0, 0.0],
         }
     }
 
@@ -181,7 +209,11 @@ impl BandAnalyzer {
         }
         .clamp(Self::NOISE_MIN, Self::NOISE_MAX);
         let fade = (-dt / 4.0).exp();
-        self.peak_rms = (self.peak_rms * fade).max(rms).max(Self::PEAK_MIN);
+        // Follows the speaker, not the single loudest moment, so emphasis has room above it.
+        let tau = if rms > self.usual_rms { 0.5 } else { 5.0 };
+        self.usual_rms += (rms - self.usual_rms) * (1.0 - (-dt / tau).exp());
+        self.usual_rms = self.usual_rms.max(rms / 2.5).max(Self::PEAK_MIN);
+        self.split_tone(samples_16k);
 
         let mut mags = [0.0_f32; LEVEL_BANDS];
         for (band, mag) in mags.iter_mut().enumerate() {
@@ -201,7 +233,8 @@ impl BandAnalyzer {
         // Closed at the noise floor, fully open a few times above it.
         let g = ((rms / self.noise_rms - 2.0) / 3.0).clamp(0.0, 1.0);
         let gate = g * g * (3.0 - 2.0 * g);
-        let loudness = (rms / self.peak_rms).powf(0.6) * gate;
+        // Nearly linear up to usual speech, then bends towards 1 without ever sticking to it.
+        let loudness = (0.75 * (rms / self.usual_rms).powf(0.8)).tanh() * gate;
 
         for (band, mag) in mags.iter().enumerate() {
             let shape = (mag / self.peak_mag).powf(0.5) * gate;
@@ -211,6 +244,29 @@ impl BandAnalyzer {
         }
 
         (self.smoothed, loudness)
+    }
+
+    fn split_tone(&mut self, samples: &[f32]) {
+        let k = Self::SPLITS.map(|f| 1.0 - (-TAU * f / self.sample_rate).exp());
+        let mut power = [0.0_f32; TONE_PARTS];
+        for &x in samples {
+            for (low, k) in self.lowpass.iter_mut().zip(k) {
+                *low += (x - *low) * k;
+            }
+            let [low, mid] = self.lowpass;
+            self.high_lowpass += (x - mid - self.high_lowpass) * k[1];
+            let high = x - mid - self.high_lowpass;
+            for (sum, part) in power.iter_mut().zip([low, mid - low, high]) {
+                *sum += part * part;
+            }
+        }
+        for (p, tilt) in power.iter_mut().zip(Self::TONE_TILT) {
+            *p *= tilt * tilt;
+        }
+        let total: f32 = power.iter().sum();
+        if total > 0.0 {
+            self.tone = power.map(|p| p / total);
+        }
     }
 }
 
@@ -337,6 +393,7 @@ impl ActiveCapture {
                         if !resampled.is_empty() {
                             let (bands, rms) = analyzer.update(&resampled);
                             levels_w.set(&bands, rms);
+                            levels_w.set_tone(&analyzer.tone);
                             on_chunk(&resampled);
                         }
                         continue;
@@ -444,6 +501,38 @@ mod tests {
         let (quiet, loud) = (peak_level(0.02), peak_level(0.5));
         assert!(quiet > 0.6, "quiet voice barely moves: {quiet}");
         assert!((quiet - loud).abs() < 0.25, "quiet {quiet} vs loud {loud}");
+    }
+
+    #[test]
+    fn loudness_keeps_the_difference_between_syllables() {
+        let mut analyzer = BandAnalyzer::new(TARGET_SAMPLE_RATE);
+        let mut say = |amp: f32| {
+            let mut level = 0.0;
+            for chunk in 0..12 {
+                let samples: Vec<f32> = (0..256)
+                    .map(|i| (TAU * 440.0 * (chunk * 256 + i) as f32 / TARGET_SAMPLE_RATE as f32).sin() * amp)
+                    .collect();
+                level = analyzer.update(&samples).1;
+            }
+            level
+        };
+        for _ in 0..10 {
+            say(0.1);
+            say(0.0);
+        }
+        let (soft, usual, stressed) = (say(0.04), say(0.1), say(0.2));
+        assert!(usual > soft + 0.2 && stressed > usual + 0.12, "{soft} {usual} {stressed}");
+    }
+
+    #[test]
+    fn tone_tells_low_middle_and_high_sounds_apart() {
+        for (part, freq) in [(0, 180.0), (1, 900.0), (2, 5000.0)] {
+            let mut analyzer = BandAnalyzer::new(TARGET_SAMPLE_RATE);
+            let samples: Vec<f32> =
+                (0..1024).map(|i| (TAU * freq * i as f32 / TARGET_SAMPLE_RATE as f32).sin() * 0.2).collect();
+            analyzer.update(&samples);
+            assert!(analyzer.tone[part] > 0.5, "{freq} Hz: {:?}", analyzer.tone);
+        }
     }
 
     #[test]
