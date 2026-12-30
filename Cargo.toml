@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/asr-cli"]
+members = ["crates/asr-cli", "crates/etrnl-core"]
 
 [profile.release]
 opt-level = 3
