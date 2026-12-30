@@ -5,6 +5,7 @@ use std::time::Instant;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use tinyasr::{DEFAULT_BEAM, DEFAULT_CONTEXT_SCORE, Models, SAMPLE_RATE, Transcription, Word};
 
+use crate::english_terms::CORE_ASR_HINTS;
 use crate::state::LanguageSetting;
 
 /// Minimum captured duration to bother running ASR (0.3 s at 16 kHz).
@@ -47,6 +48,7 @@ impl AsrWorker {
         vad_path: &Path,
         lid_path: &Path,
         threads: usize,
+        custom_words: Vec<String>,
         on_ready: impl FnOnce(Result<(), String>) + Send + 'static,
     ) -> Self {
         let asr_path = asr_path.to_path_buf();
@@ -81,7 +83,7 @@ impl AsrWorker {
                 match load_res {
                     Ok((models, lid)) => {
                         on_ready(Ok(()));
-                        asr_loop(&models, lid.as_ref(), rx);
+                        asr_loop(&models, lid.as_ref(), &custom_words, rx);
                     }
                     Err(e) => {
                         on_ready(Err(e));
@@ -184,11 +186,22 @@ fn create_transcription<'m>(
     models: &'m Models,
     lang: &str,
     window_title: &str,
+    custom_words: &[String],
 ) -> Result<Transcription<'m>, String> {
     let mut tx = Transcription::new(models, lang, DEFAULT_BEAM)?;
+    let mut sources: Vec<(&str, f32)> = Vec::with_capacity(3);
     let trimmed = window_title.trim();
     if !trimmed.is_empty() {
-        let sources = [(trimmed, 2.0_f32)];
+        sources.push((trimmed, 2.0));
+    }
+    let custom_joined = custom_words.join(" ");
+    if !custom_joined.is_empty() {
+        sources.push((custom_joined.as_str(), 1.8));
+    }
+    if !lang.eq_ignore_ascii_case("en") {
+        sources.push((CORE_ASR_HINTS, 1.0));
+    }
+    if !sources.is_empty() {
         tx.set_context(&sources, DEFAULT_CONTEXT_SCORE);
     }
     Ok(tx)
@@ -202,7 +215,12 @@ fn drain_words(tx: &mut Transcription<'_>, words: &mut Vec<Word>, asr_ms_accum: 
     *asr_ms_accum += t0.elapsed().as_secs_f64() * 1000.0;
 }
 
-fn asr_loop(models: &Models, lid: Option<&tinyasr::lid::Model>, rx: Receiver<AsrCommand>) {
+fn asr_loop(
+    models: &Models,
+    lid: Option<&tinyasr::lid::Model>,
+    custom_words: &[String],
+    rx: Receiver<AsrCommand>,
+) {
     let mut state: Option<SessionState> = None;
     let mut active_tx: Option<Transcription<'_>> = None;
 
@@ -215,7 +233,8 @@ fn asr_loop(models: &Models, lid: Option<&tinyasr::lid::Model>, rx: Receiver<Asr
                 active_tx = None;
                 let mut s = SessionState::new(language, window_title);
                 if let Some(fixed) = language.as_fixed_code() {
-                    if let Ok(tx) = create_transcription(models, fixed, &s.window_title) {
+                    if let Ok(tx) = create_transcription(models, fixed, &s.window_title, custom_words)
+                    {
                         s.started_streaming = true;
                         active_tx = Some(tx);
                     }
@@ -243,7 +262,9 @@ fn asr_loop(models: &Models, lid: Option<&tinyasr::lid::Model>, rx: Receiver<Asr
                     let (lang, lid_ms) = detect_language(models, lid, &s.pending_pcm);
                     s.lid_ms = lid_ms;
                     s.detected_lang = Some(lang.clone());
-                    if let Ok(mut tx) = create_transcription(models, &lang, &s.window_title) {
+                    if let Ok(mut tx) =
+                        create_transcription(models, &lang, &s.window_title, custom_words)
+                    {
                         let t0 = Instant::now();
                         tx.push(&s.pending_pcm);
                         s.asr_ms_accum += t0.elapsed().as_secs_f64() * 1000.0;
@@ -283,7 +304,8 @@ fn asr_loop(models: &Models, lid: Option<&tinyasr::lid::Model>, rx: Receiver<Asr
                             det
                         };
                         s.detected_lang = Some(lang.clone());
-                        let mut tx = create_transcription(models, &lang, &s.window_title)?;
+                        let mut tx =
+                            create_transcription(models, &lang, &s.window_title, custom_words)?;
                         let t0 = Instant::now();
                         tx.push(&s.pending_pcm);
                         s.asr_ms_accum += t0.elapsed().as_secs_f64() * 1000.0;

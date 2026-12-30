@@ -3,6 +3,7 @@ pub mod audio;
 pub mod autostart;
 pub mod cleanup;
 pub mod config;
+pub mod english_terms;
 pub mod hotkey;
 pub mod insert;
 pub mod overlay;
@@ -136,6 +137,7 @@ impl EtrnlEngine {
                 &cfg.vad_model_path,
                 &cfg.lid_model_path,
                 cfg.asr_threads,
+                cfg.custom_words.clone(),
                 move |res| {
                     if let Ok(mut g) = eng.mutable.lock() {
                         match res {
@@ -548,24 +550,31 @@ impl EtrnlEngine {
             return;
         }
 
+        // Restore high-confidence English terms inside RU/UK speech before and after LLM cleanup.
+        let pre_restored = english_terms::restore_english(&asr_res.text, &asr_res.language);
+
         // Cleanup step (skipped if disabled or Ukrainian).
         let (final_text, cleaned_text, cleanup_applied, cleanup_note, cleanup_ms) =
             if settings.cleanup_enabled {
                 self.set_state(AppState::Cleaning);
                 let ep = self.supervisor.endpoint();
-                let outcome = self.cleanup.clean(&asr_res.text, &asr_res.language, ep.as_ref());
+                let outcome = self
+                    .cleanup
+                    .clean(&pre_restored, &asr_res.language, ep.as_ref());
                 if ep.is_some() && !outcome.applied {
                     self.supervisor.check_health_and_maybe_restart();
                 }
+                let post_restored =
+                    english_terms::restore_english(&outcome.text, &asr_res.language);
                 (
-                    outcome.text.clone(),
-                    outcome.text,
+                    post_restored.clone(),
+                    post_restored,
                     outcome.applied,
                     outcome.note,
                     outcome.elapsed_ms,
                 )
             } else {
-                (asr_res.text.clone(), asr_res.text.clone(), false, None, 0)
+                (pre_restored.clone(), pre_restored, false, None, 0)
             };
 
         // Insert into the original foreground window.

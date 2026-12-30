@@ -19,6 +19,7 @@ pub struct RuntimeConfig {
     pub cleanup_timeout_ms: u64,
     pub llama_host: String,
     pub llama_port: u16,
+    pub custom_words: Vec<String>,
     pub default_settings: UserSettings,
     pub settings_path: PathBuf,
 }
@@ -167,6 +168,15 @@ impl RuntimeConfig {
                 }
             },
             llama_port: env_u16("ETRNL_LLAMA_PORT", 0),
+            custom_words: env::var("ETRNL_CUSTOM_WORDS")
+                .ok()
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
             default_settings,
             settings_path: default_settings_path(),
         }
